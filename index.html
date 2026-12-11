@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Escáner de lentes 3D</title>
+<meta name="claude:search" content="Herramienta de prueba que toma una foto de frente de la cara, detecta puntos faciales y estima medidas como la distancia pupilar y el ancho en las sienes. Con esas medidas genera una montura de anteojos paramétrica en 3D que se ajusta con deslizadores y se descarga como STL para imprimir en 3D. Parecido a un configurador de gafas a medida.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0b0b0b);--ink:light-dark(#0b0b0b,#f2f2f2);--mute:light-dark(#4a4a4a,#b5b5b5);--line:light-dark(#e3e3e3,#2a2a2a);--mint:#b8f5d0;--mintInk:light-dark(#0b0b0b,#b8f5d0);--card:light-dark(#f6f6f6,#151515)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-family:"Space Grotesk",sans-serif;line-height:1.05;margin:0}
+h1{font-size:clamp(28px,4vw,40px)}
+h2{font-size:18px;margin-bottom:10px}
+header{padding:20px 20px 16px;border-bottom:1px solid var(--line)}
+header p{margin:6px 0 0;color:var(--mute);max-width:68ch}
+.wrap{display:flex;flex-wrap:wrap;align-items:flex-start}
+.side{flex:1 1 360px;max-width:440px;padding:16px 20px 32px;display:flex;flex-direction:column;gap:20px}
+.stage{flex:999 1 480px;position:sticky;top:0;height:min(100vh,860px);background:var(--mint);display:flex;flex-direction:column}
+@media(max-width:860px){.side{max-width:none}.stage{position:relative;height:62vh;order:-1}}
+#gl{flex:1;width:100%;display:block;touch-action:none}
+.bar{display:flex;flex-wrap:wrap;gap:8px;padding:10px 12px;align-items:center;color:#0b0b0b}
+.bar .fit{margin-left:auto;font-weight:600;font-size:14px;background:#fff;padding:6px 12px;border-radius:999px}
+.seg{display:flex;background:#fff;border-radius:10px;padding:3px}
+.seg button{border:0;background:transparent;color:#0b0b0b;height:38px;padding:0 12px;border-radius:8px;font:500 14px Inter,sans-serif;cursor:pointer}
+.seg button[aria-pressed=true]{background:#0b0b0b;color:#fff}
+section{border-top:1px solid var(--line);padding-top:16px}
+section:first-child{border-top:0;padding-top:0}
+.btns{display:flex;flex-wrap:wrap;gap:8px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:46px;padding:0 16px;border-radius:10px;border:1.5px solid var(--ink);background:var(--bg);color:var(--ink);font:600 15px Inter,sans-serif;cursor:pointer}
+.btn.main{background:var(--ink);color:var(--bg)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn:focus-visible,.seg button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #2f8f5b;outline-offset:2px}
+.file{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+.tips{margin:10px 0 0;padding-left:18px;color:var(--mute);font-size:14px}
+#status{font-size:14px;margin:10px 0 0;color:var(--mute);min-height:1.5em}
+#status.err{color:light-dark(#b42318,#ff8a80)}
+#photo{width:100%;border-radius:10px;margin-top:12px;display:none;background:var(--card)}
+.meas{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.meas label{display:flex;flex-direction:column;gap:4px;background:var(--card);border-radius:10px;padding:10px;font-size:13px;color:var(--mute)}
+.meas input{font:600 17px Inter,sans-serif;color:var(--ink);background:transparent;border:0;border-bottom:1px solid var(--line);padding:2px 0;width:100%}
+.note{font-size:13px;color:var(--mute);margin:8px 0 0}
+.sl{display:flex;flex-direction:column;gap:2px;margin-bottom:10px}
+.sl div{display:flex;justify-content:space-between;font-size:14px}
+.sl b{font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;height:28px;accent-color:#0b0b0b;margin:0}
+@media(prefers-color-scheme:dark){input[type=range]{accent-color:#b8f5d0}}
+:root[data-theme=dark] input[type=range]{accent-color:#b8f5d0}:root[data-theme=light] input[type=range]{accent-color:#0b0b0b}
+select{font:500 16px Inter,sans-serif;height:44px;border-radius:10px;border:1.5px solid var(--line);background:var(--bg);color:var(--ink);padding:0 10px;width:100%;margin-bottom:12px}
+.chips{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.chips button{width:44px;height:44px;border-radius:999px;border:3px solid var(--line);cursor:pointer}
+.chips button[aria-pressed=true]{border-color:var(--ink)}
+#dlmsg{font-size:14px;margin:8px 0 0;min-height:1.4em}
+.load{position:absolute;inset:auto 12px 60px 12px;color:#0b0b0b;font-size:14px}
+</style>
+</head>
+<body>
+<header>
+<h1>Escáner de lentes 3D</h1>
+<p>Versión de prueba: una foto de frente, medidas automáticas y una montura a tu medida lista para descargar en STL.</p>
+</header>
+<div class="wrap">
+<div class="side">
+<section>
+<h2>1. Tu foto de frente</h2>
+<div class="btns">
+<label class="btn main" for="cam">Tomar foto</label>
+<input class="file" id="cam" type="file" accept="image/*" capture="user">
+<label class="btn" for="pick">Elegir foto</label>
+<input class="file" id="pick" type="file" accept="image/*">
+<button class="btn" id="sample" type="button">Usar medidas de ejemplo</button>
+</div>
+<ul class="tips">
+<li>Mira directo a la cámara, con la cara relajada y sin lentes.</li>
+<li>Pelo detrás de las orejas y buena luz de frente.</li>
+<li>El teléfono a la altura de los ojos, a unos 40 cm.</li>
+</ul>
+<p id="status" role="status">La foto se procesa en tu propio equipo; no se sube a ningún lado.</p>
+<canvas id="photo" aria-label="Foto con los puntos detectados"></canvas>
+</section>
+
+<section>
+<h2>2. Medidas detectadas</h2>
+<div class="meas">
+<label>Distancia pupilar (mm)<input id="m-dp" type="number" step="0.5" inputmode="decimal" value="63"></label>
+<label>Ancho en sienes (mm)<input id="m-tw" type="number" step="0.5" inputmode="decimal" value="136"></label>
+<label>Ancho de cara (mm)<input id="m-fw" type="number" step="0.5" inputmode="decimal" value="142"></label>
+<label>Puente nasal (mm)<input id="m-br" type="number" step="0.5" inputmode="decimal" value="18"></label>
+<label>Curvatura en los ojos (°)<input id="m-cv" type="number" step="1" inputmode="decimal" value="28"></label>
+<label>Curvatura sugerida (°)<input id="m-wr" type="number" step="1" inputmode="decimal" value="6" readonly></label>
+</div>
+<p class="note" id="mnote">Valores de ejemplo. La escala sale del iris (≈ 11,7 mm), así que con una sola foto el error es de unos 2–3 mm. Puedes corregir cualquier número.</p>
+<div class="btns" style="margin-top:10px"><button class="btn" id="apply" type="button">Recalcular montura con estas medidas</button></div>
+</section>
+
+<section>
+<h2>3. Forma</h2>
+<label for="shape" class="note" style="display:block;margin:0 0 4px">Estilo</label>
+<select id="shape">
+<option value="redonda">Redonda</option>
+<option value="rectangular">Rectangular</option>
+<option value="aviador">Aviador</option>
+<option value="cateye">Cat-eye</option>
+</select>
+<div id="sliders"></div>
+<div class="chips" id="colors" aria-label="Color de vista previa"></div>
+</section>
+
+<section>
+<h2>4. Descargar para imprimir</h2>
+<div class="btns">
+<button class="btn main" id="dl-stl" type="button" disabled>Descargar STL (3 piezas)</button>
+<button class="btn" id="dl-svg" type="button" disabled>Contorno de lente (SVG)</button>
+</div>
+<p id="dlmsg" role="status"></p>
+<p class="note">El STL trae el frente y las 2 varillas acostados sobre la cama, en milímetros. Imprime una primera prueba en PLA o PETG; con curvatura mayor a 0° el frente necesita soportes. Las varillas se pegan o se fijan con un pasador de 1,5 mm en la bisagra.</p>
+</section>
+</div>
+
+<div class="stage">
+<div class="bar">
+<div class="seg" role="group" aria-label="Vista">
+<button type="button" data-v="worn" aria-pressed="true">Puesta</button>
+<button type="button" data-v="print" aria-pressed="false">Para imprimir</button>
+</div>
+<span class="fit" id="fit">—</span>
+</div>
+<canvas id="gl" aria-label="Vista 3D de la montura; arrastra para girar"></canvas>
+<p class="bar" style="margin:0;font-size:13px">Arrastra para girar · pellizca o usa la rueda para acercar</p>
+</div>
+</div>
+
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/controls/OrbitControls.js';
+import { STLExporter } from 'https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/exporters/STLExporter.js';
+{
+const $ = (id) => document.getElementById(id);
+const P = { shape: 'redonda', n: 2.2, W: 50, H: 40, B: 18, T: 3.5, D: 4, wrap: 6, L: 140, splay: 4 };
+const SH = { redonda: 2.2, rectangular: 6, aviador: 2.6, cateye: 3.2 };
+const M = { dp: 63, tw: 136, fw: 142, br: 18, cv: 28 };
+let face = null, view = 'worn', colorIdx = 0;
+const COLORS = [['Negro', '#1b1b1b'], ['Carey', '#7a4a24'], ['Cristal', '#8fc6dc'], ['Menta', '#3fbf83']];
+const SL = [
+  ['W', 'Ancho de lente', 40, 62, 0.5, 'mm'], ['H', 'Alto de lente', 26, 52, 0.5, 'mm'], ['B', 'Puente', 13, 24, 0.5, 'mm'],
+  ['T', 'Grosor del aro', 2, 6, 0.25, 'mm'], ['D', 'Espesor del frente', 3, 6, 0.25, 'mm'], ['n', 'Esquinas (suave → marcada)', 2, 8, 0.1, ''],
+  ['wrap', 'Curvatura vista de arriba', 0, 15, 0.5, '°'], ['splay', 'Apertura de varillas', 0, 12, 0.5, '°'], ['L', 'Largo de varilla', 120, 155, 1, 'mm']
+];
+
+// ---------- sliders ----------
+const sliders = $('sliders');
+sliders.innerHTML = SL.map(([k, l, mi, ma, st]) => `<div class="sl"><div><label for="s-${k}">${l}</label><b id="v-${k}"></b></div><input id="s-${k}" type="range" min="${mi}" max="${ma}" step="${st}"></div>`).join('');
+function syncSliders() {
+  for (const [k, , , , , u] of SL) { $('s-' + k).value = P[k]; $('v-' + k).textContent = (+P[k]).toFixed(k === 'n' ? 1 : (P[k] % 1 ? 1 : 0)) + (u ? ' ' + u : ''); }
+  $('shape').value = P.shape;
+}
+for (const [k] of SL) $('s-' + k).addEventListener('input', (e) => { P[k] = +e.target.value; syncSliders(); rebuild(); });
+$('shape').addEventListener('change', (e) => { P.shape = e.target.value; P.n = SH[P.shape]; syncSliders(); rebuild(); });
+$('colors').innerHTML = COLORS.map(([n, c], i) => `<button type="button" aria-label="${n}" aria-pressed="${i === 0}" style="background:${c}" data-i="${i}"></button>`).join('');
+$('colors').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; colorIdx = +b.dataset.i; for (const x of $('colors').children) x.setAttribute('aria-pressed', x === b); frameMat.color.set(COLORS[colorIdx][1]); frameMat.opacity = colorIdx === 2 ? 0.75 : 1; frameMat.transparent = colorIdx === 2; });
+
+// ---------- geometry ----------
+function outline(W, H, side, cx, cy) {
+  const a = W / 2, b = H / 2, n = P.n, t = P.shape, pts = [];
+  for (let i = 0; i < 96; i++) {
+    const th = i / 96 * Math.PI * 2, c = Math.cos(th), s = Math.sin(th);
+    let x = a * Math.sign(c) * Math.abs(c) ** (2 / n), y = b * Math.sign(s) * Math.abs(s) ** (2 / n);
+    if (t === 'aviador') { if (y < 0) { y *= 1.18; x -= a * 0.16 * (-y / b); } else y *= 0.85; }
+    if (t === 'cateye') { if (y > 0 && x > 0) y += (x / a) ** 3 * b * 0.5; if (y < 0) y *= 0.88; }
+    pts.push(new THREE.Vector2(side > 0 ? cx + x : -cx - x, cy + y));
+  }
+  return pts;
+}
+const ext = (shape, depth) => new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: false, curveSegments: 4 });
+function rimGeo(side) {
+  const cx = P.B / 2 + P.W / 2, cy = -1;
+  const sh = new THREE.Shape(outline(P.W + 2 * P.T, P.H + 2 * P.T, side, cx, cy));
+  sh.holes.push(new THREE.Path(outline(P.W, P.H, side, cx, cy)));
+  return ext(sh, P.D);
+}
+function bridgeGeo() {
+  const bx = P.B / 2 + P.T * 0.7, yb = P.H * 0.16, up = 5, top = [], bot = [];
+  for (let i = 0; i <= 24; i++) {
+    const t = i / 24, x = -bx + 2 * bx * t, y = yb + up * 4 * t * (1 - t);
+    top.push(new THREE.Vector2(x, y + P.T / 2)); bot.push(new THREE.Vector2(x, y - P.T / 2));
+  }
+  return ext(new THREE.Shape(top.concat(bot.reverse())), P.D);
+}
+function endGeo(side) {
+  const x0 = P.B / 2 + P.W + P.T * 0.5, len = P.T * 0.5 + 5, h = 6, y = P.H * 0.2;
+  const g = new THREE.BoxGeometry(len, h, P.D);
+  g.translate(side * (x0 + len / 2), y, P.D / 2);
+  return g;
+}
+function templeGeo() {
+  const L = P.L, s = L * 0.74, c = [], top = [], bot = [];
+  for (let i = 0; i <= 40; i++) { const u = s * i / 40; c.push([u, 0]); }
+  for (let i = 1; i <= 24; i++) { const t = i / 24, ang = t * 0.9; c.push([s + (L - s) * Math.sin(ang) / Math.sin(0.9), -(L - s) * 0.85 * (1 - Math.cos(ang)) / (1 - Math.cos(0.9))]); }
+  for (let i = 0; i < c.length; i++) {
+    const p = c[i], q = c[Math.min(i + 1, c.length - 1)], r = c[Math.max(i - 1, 0)];
+    let dx = q[0] - r[0], dy = q[1] - r[1]; const l = Math.hypot(dx, dy) || 1; dx /= l; dy /= l;
+    const h = (5.5 - 2 * i / c.length) / 2;
+    top.push(new THREE.Vector2(p[0] - dy * h, p[1] + dx * h)); bot.push(new THREE.Vector2(p[0] + dy * h, p[1] - dx * h));
+  }
+  return ext(new THREE.Shape(top.concat(bot.reverse())), 3.5);
+}
+function wrapGeo(g, side) {
+  const pv = P.B / 2, m = new THREE.Matrix4().makeTranslation(-side * pv, 0, 0);
+  g.applyMatrix4(m); g.applyMatrix4(new THREE.Matrix4().makeRotationY(side * P.wrap * Math.PI / 180)); g.applyMatrix4(new THREE.Matrix4().makeTranslation(side * pv, 0, 0));
+  return g;
+}
+
+// ---------- three.js scene ----------
+const canvas = $('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+const scene = new THREE.Scene();
+const cam = new THREE.PerspectiveCamera(35, 1, 1, 3000);
+cam.position.set(120, 60, 320);
+const ctl = new OrbitControls(cam, canvas); ctl.enableDamping = true; ctl.target.set(0, -10, -40);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x88aa99, 2.2));
+const dl = new THREE.DirectionalLight(0xffffff, 2); dl.position.set(80, 150, 200); scene.add(dl);
+const frameMat = new THREE.MeshStandardMaterial({ color: COLORS[0][1], roughness: 0.45, metalness: 0.05 });
+const faceGroup = new THREE.Group(); scene.add(faceGroup);
+let frameGroup = new THREE.Group(), printGroup = new THREE.Group();
+scene.add(frameGroup); scene.add(printGroup);
+
+function rebuild() {
+  for (const g of [frameGroup, printGroup]) { g.traverse((o) => o.geometry && o.geometry.dispose()); scene.remove(g); }
+  frameGroup = new THREE.Group(); printGroup = new THREE.Group();
+  const front = [];
+  for (const side of [-1, 1]) { front.push(wrapGeo(rimGeo(side), side)); front.push(wrapGeo(endGeo(side), side)); }
+  front.push(bridgeGeo());
+  for (const g of front) frameGroup.add(new THREE.Mesh(g, frameMat));
+  // temples attached at the end pieces
+  const dx = P.W + P.T * 0.5 + 0.5, w = P.wrap * Math.PI / 180;
+  const ax = P.B / 2 + dx * Math.cos(w), az = -dx * Math.sin(w), ay = P.H * 0.2;
+  for (const side of [-1, 1]) {
+    const g = templeGeo();
+    g.rotateY(Math.PI / 2); // length → -z, thickness → +x
+    if (side < 0) g.translate(-3.5, 0, 0);
+    g.applyMatrix4(new THREE.Matrix4().makeRotationY(-side * P.splay * Math.PI / 180));
+    g.translate(side * (ax + 5), ay, az);
+    frameGroup.add(new THREE.Mesh(g, frameMat));
+  }
+  // print layout: front flat + temples lying flat below it
+  for (const g of front) printGroup.add(new THREE.Mesh(g.clone(), frameMat));
+  let box = new THREE.Box3().setFromObject(printGroup);
+  for (let i = 0; i < 2; i++) {
+    const g = templeGeo();
+    g.translate(-P.L / 2, box.min.y - 14 - i * 34, 0);
+    printGroup.add(new THREE.Mesh(g, frameMat));
+  }
+  box = new THREE.Box3().setFromObject(printGroup);
+  printGroup.position.set(-(box.min.x + box.max.x) / 2, -(box.min.y + box.max.y) / 2, -box.min.z);
+  scene.add(frameGroup); scene.add(printGroup);
+  showView();
+  updateFit();
+}
+function showView() {
+  frameGroup.visible = view === 'worn'; faceGroup.visible = view === 'worn' && !!face; printGroup.visible = view === 'print';
+}
+function updateFit() {
+  const total = 2 * (P.B / 2 + P.W + P.T + 5) * Math.cos(P.wrap * Math.PI / 180 * 0.6);
+  const d = total - M.tw, el = $('fit');
+  el.textContent = Math.abs(d) <= 4 ? `Ajuste bueno · ${total.toFixed(0)} mm de ancho` : d > 0 ? `Ancha: sobra ${d.toFixed(0)} mm` : `Estrecha: faltan ${(-d).toFixed(0)} mm`;
+}
+for (const b of document.querySelectorAll('.seg button')) b.addEventListener('click', () => {
+  view = b.dataset.v; for (const x of document.querySelectorAll('.seg button')) x.setAttribute('aria-pressed', x === b);
+  if (view === 'print') { cam.position.set(0, -160, 260); ctl.target.set(0, 0, 0); } else { cam.position.set(120, 60, 320); ctl.target.set(0, -10, -40); }
+  showView();
+});
+const ro = new ResizeObserver(() => { const w = canvas.clientWidth, h = canvas.clientHeight; if (!w || !h) return; renderer.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix(); });
+ro.observe(canvas);
+renderer.setAnimationLoop(() => { ctl.update(); renderer.render(scene, cam); });
+
+// ---------- measurements → parameters ----------
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+function fromMeasures() {
+  P.B = clamp(Math.round(M.br * 2) / 2, 14, 22);
+  P.W = clamp(Math.round(M.tw - P.B - 2 * P.T - 10) / 2, 40, 62);
+  P.H = clamp(Math.round(P.W * 0.8), 26, 52);
+  P.wrap = clamp(Math.round(M.cv / 4), 0, 12);
+  const front = P.B + 2 * P.W + 2 * P.T + 10;
+  P.splay = clamp(+(Math.atan(Math.max(0, (M.fw + 6 - front) / 2) / (P.L * 0.74)) * 180 / Math.PI).toFixed(1), 0, 12);
+  $('m-wr').value = P.wrap;
+  syncSliders(); rebuild();
+}
+function showMeasures() { $('m-dp').value = M.dp.toFixed(1); $('m-tw').value = M.tw.toFixed(1); $('m-fw').value = M.fw.toFixed(1); $('m-br').value = M.br.toFixed(1); $('m-cv').value = Math.round(M.cv); }
+$('apply').addEventListener('click', () => {
+  for (const [k, id] of [['dp', 'm-dp'], ['tw', 'm-tw'], ['fw', 'm-fw'], ['br', 'm-br'], ['cv', 'm-cv']]) { const v = parseFloat($(id).value); if (isFinite(v)) M[k] = v; }
+  fromMeasures();
+});
+$('sample').addEventListener('click', () => {
+  Object.assign(M, { dp: 63, tw: 136, fw: 142, br: 18, cv: 28 }); face = null; faceGroup.clear(); $('photo').style.display = 'none';
+  showMeasures(); $('mnote').textContent = 'Valores de ejemplo. Toma una foto para usar los tuyos.'; setStatus('Usando medidas de ejemplo.'); fromMeasures();
+});
+
+// ---------- face detection ----------
+let landmarker = null;
+function setStatus(t, err) { const s = $('status'); s.textContent = t; s.className = err ? 'err' : ''; }
+async function getLandmarker() {
+  if (landmarker) return landmarker;
+  setStatus('Cargando el detector facial (≈ 13 MB la primera vez; necesita internet)…');
+  const { FaceLandmarker, FilesetResolver } = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/vision_bundle.mjs');
+  const fs = await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/wasm');
+  landmarker = await FaceLandmarker.createFromOptions(fs, { baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task', delegate: 'CPU' }, runningMode: 'IMAGE', numFaces: 1 });
+  landmarker.TESS = FaceLandmarker.FACE_LANDMARKS_TESSELATION;
+  return landmarker;
+}
+async function onFile(e) {
+  const f = e.target.files && e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  try {
+    const bmp = await createImageBitmap(f, { imageOrientation: 'from-image' });
+    const sc = Math.min(1, 1280 / Math.max(bmp.width, bmp.height));
+    const c = $('photo'); c.width = Math.round(bmp.width * sc); c.height = Math.round(bmp.height * sc);
+    const ctx = c.getContext('2d'); ctx.drawImage(bmp, 0, 0, c.width, c.height); c.style.display = 'block';
+    const lm = await getLandmarker();
+    setStatus('Buscando tu cara…');
+    const r = lm.detect(c);
+    if (!r.faceLandmarks || !r.faceLandmarks.length) { setStatus('No encontré una cara. Prueba con más luz, de frente y más cerca.', true); return; }
+    analyze(r.faceLandmarks[0], c, ctx, lm.TESS);
+  } catch (err) { console.error(err); setStatus('No pude procesar la foto: ' + (err && err.message ? err.message : err), true); }
+}
+$('cam').addEventListener('change', onFile); $('pick').addEventListener('change', onFile);
+
+function analyze(L, c, ctx, tess) {
+  const w = c.width, h = c.height;
+  const p = (i) => [L[i].x * w, L[i].y * h, L[i].z * w];
+  const d2 = (i, j) => { const a = p(i), b = p(j); return Math.hypot(a[0] - b[0], a[1] - b[1]); };
+  if (L.length < 478) { setStatus('El detector no devolvió los puntos del iris; no puedo calcular la escala.', true); return; }
+  const ppm = (d2(469, 471) + d2(474, 476)) / 2 / 11.7;
+  const ang = (i, j) => { const a = p(i), b = p(j); return Math.atan2(Math.abs(a[2] - b[2]), Math.hypot(a[0] - b[0], a[1] - b[1])) * 180 / Math.PI; };
+  M.dp = d2(468, 473) / ppm; M.tw = d2(127, 356) / ppm; M.fw = d2(234, 454) / ppm; M.br = clamp(d2(193, 417) / ppm, 12, 26);
+  M.cv = (ang(133, 33) + ang(362, 263)) / 2;
+  showMeasures();
+  $('mnote').textContent = 'Medidas de tu foto. Revisa que la distancia pupilar se parezca a la de tu receta, si la tienes; si no, corrígela y pulsa Recalcular.';
+  // overlay
+  ctx.fillStyle = '#3fbf83';
+  for (const i of [468, 473, 127, 356, 234, 454, 193, 417, 33, 133, 263, 362]) { const q = p(i); ctx.beginPath(); ctx.arc(q[0], q[1], Math.max(3, w / 250), 0, 7); ctx.fill(); }
+  ctx.strokeStyle = '#3fbf83'; ctx.lineWidth = Math.max(2, w / 400);
+  ctx.beginPath(); const a = p(468), b = p(473); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+  // 3D face (mm), eyes 12 mm behind the frame
+  const m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
+  const pos = new Float32Array(L.length * 3);
+  for (let i = 0; i < L.length; i++) { const q = p(i); pos[i * 3] = (q[0] - m[0]) / ppm; pos[i * 3 + 1] = -(q[1] - m[1]) / ppm; pos[i * 3 + 2] = -(q[2] - m[2]) / ppm - 14; }
+  faceGroup.clear();
+  const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  if (tess && tess.length) { const idx = []; for (const e of tess) idx.push(e.start, e.end); geo.setIndex(idx); faceGroup.add(new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0x2b5c45, transparent: true, opacity: 0.45 }))); }
+  else faceGroup.add(new THREE.Points(geo, new THREE.PointsMaterial({ color: 0x2b5c45, size: 1.2 })));
+  face = true;
+  setStatus(`Listo: escala ${ppm.toFixed(1)} px/mm a partir del iris.`);
+  fromMeasures();
+}
+
+// ---------- downloads ----------
+function stlData() {
+  printGroup.updateMatrixWorld(true);
+  const g = new THREE.Group();
+  for (const mesh of printGroup.children) { const geo = mesh.geometry.clone(); geo.applyMatrix4(mesh.matrixWorld); g.add(new THREE.Mesh(geo)); }
+  g.updateMatrixWorld(true);
+  const dv = new STLExporter().parse(g, { binary: true });
+  return dv.buffer.slice(dv.byteOffset, dv.byteOffset + dv.byteLength);
+}
+function svgData() {
+  const pts = outline(P.W, P.H, 1, 0, 0), pad = 5;
+  const xs = pts.map((v) => v.x), ys = pts.map((v) => v.y);
+  const x0 = Math.min(...xs) - pad, y1 = Math.max(...ys) + pad, ww = Math.max(...xs) - Math.min(...xs) + 2 * pad, hh = y1 - Math.min(...ys) + pad;
+  const d = pts.map((v, i) => (i ? 'L' : 'M') + (v.x - x0).toFixed(2) + ' ' + (y1 - v.y).toFixed(2)).join(' ') + ' Z';
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${ww.toFixed(2)}mm" height="${hh.toFixed(2)}mm" viewBox="0 0 ${ww.toFixed(2)} ${hh.toFixed(2)}"><path d="${d}" fill="none" stroke="#000" stroke-width="0.2"/><text x="2" y="4" font-size="3">Lente derecha ${P.W}x${P.H} mm, puente ${P.B} mm</text></svg>`;
+}
+const msg = (t) => { $('dlmsg').textContent = t; };
+function save(name, data) {
+  const url = URL.createObjectURL(new Blob([data], { type: name.endsWith('.svg') ? 'image/svg+xml' : 'model/stl' }));
+  const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000); msg('Descargado: ' + name);
+}
+$('dl-stl').addEventListener('click', () => save(`lentes_${P.shape}_${P.W}x${P.H}.stl`, stlData()));
+$('dl-svg').addEventListener('click', () => save(`contorno_lente_${P.W}x${P.H}.svg`, svgData()));
+$('dl-stl').disabled = false; $('dl-svg').disabled = false; msg('');
+
+syncSliders(); fromMeasures();
+}
+</script>
+</body>
+</html>
