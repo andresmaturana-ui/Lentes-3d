@@ -104,6 +104,7 @@ select{font:500 16px Inter,sans-serif;height:44px;border-radius:10px;border:1.5p
 <option value="rectangular">Rectangular</option>
 <option value="aviador">Aviador</option>
 <option value="cateye">Cat-eye</option>
+<option value="camilo">Plantilla Camilo (deportiva envolvente)</option>
 </select>
 <div id="sliders"></div>
 <div class="chips" id="colors" aria-label="Color de vista previa"></div>
@@ -141,15 +142,18 @@ import { OrbitControls } from 'https://cdn.jsdelivr.net/npm/three@0.170.0/exampl
 import { STLExporter } from 'https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/exporters/STLExporter.js';
 {
 const $ = (id) => document.getElementById(id);
-const P = { shape: 'redonda', n: 2.2, W: 50, H: 40, B: 18, T: 3.5, D: 4, wrap: 6, L: 140, splay: 4 };
-const SH = { redonda: 2.2, rectangular: 6, aviador: 2.6, cateye: 3.2 };
+const P = { shape: 'redonda', n: 2.2, W: 50, H: 40, B: 18, T: 3.5, D: 4, wrap: 6, L: 140, splay: 4, th: 5.5 };
+const SH = { redonda: 2.2, rectangular: 6, aviador: 2.6, cateye: 3.2, camilo: 3.8 };
+// Plantillas: estilo fijo; ancho y puente se siguen ajustando a tu cara
+const TPL = { camilo: { ratio: 0.66, T: 4.5, D: 5.5, wrap: 16, th: 10, splay: 3 } };
+const isCam = () => P.shape === 'camilo';
 const M = { dp: 63, tw: 136, fw: 142, br: 18, cv: 28 };
 let face = null, view = 'worn', colorIdx = 0;
 const COLORS = [['Negro', '#1b1b1b'], ['Carey', '#7a4a24'], ['Cristal', '#8fc6dc'], ['Menta', '#3fbf83']];
 const SL = [
   ['W', 'Ancho de lente', 40, 62, 0.5, 'mm'], ['H', 'Alto de lente', 26, 52, 0.5, 'mm'], ['B', 'Puente', 13, 24, 0.5, 'mm'],
   ['T', 'Grosor del aro', 2, 6, 0.25, 'mm'], ['D', 'Espesor del frente', 3, 6, 0.25, 'mm'], ['n', 'Esquinas (suave → marcada)', 2, 8, 0.1, ''],
-  ['wrap', 'Curvatura vista de arriba', 0, 15, 0.5, '°'], ['splay', 'Apertura de varillas', 0, 12, 0.5, '°'], ['L', 'Largo de varilla', 120, 155, 1, 'mm']
+  ['wrap', 'Curvatura vista de arriba', 0, 22, 0.5, '°'], ['th', 'Alto de varilla', 4, 14, 0.5, 'mm'], ['splay', 'Apertura de varillas', 0, 12, 0.5, '°'], ['L', 'Largo de varilla', 120, 155, 1, 'mm']
 ];
 
 // ---------- sliders ----------
@@ -160,7 +164,13 @@ function syncSliders() {
   $('shape').value = P.shape;
 }
 for (const [k] of SL) $('s-' + k).addEventListener('input', (e) => { P[k] = +e.target.value; syncSliders(); rebuild(); });
-$('shape').addEventListener('change', (e) => { P.shape = e.target.value; P.n = SH[P.shape]; syncSliders(); rebuild(); });
+$('shape').addEventListener('change', (e) => {
+  P.shape = e.target.value; P.n = SH[P.shape];
+  const t = TPL[P.shape];
+  if (t) { Object.assign(P, { T: t.T, D: t.D, wrap: t.wrap, th: t.th, splay: t.splay }); P.H = clamp(Math.round(P.W * t.ratio), 26, 52); }
+  else { Object.assign(P, { T: 3.5, D: 4, th: 5.5 }); P.H = clamp(Math.round(P.W * 0.8), 26, 52); }
+  syncSliders(); rebuild();
+});
 $('colors').innerHTML = COLORS.map(([n, c], i) => `<button type="button" aria-label="${n}" aria-pressed="${i === 0}" style="background:${c}" data-i="${i}"></button>`).join('');
 $('colors').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; colorIdx = +b.dataset.i; for (const x of $('colors').children) x.setAttribute('aria-pressed', x === b); frameMat.color.set(COLORS[colorIdx][1]); frameMat.opacity = colorIdx === 2 ? 0.75 : 1; frameMat.transparent = colorIdx === 2; });
 
@@ -171,6 +181,11 @@ function outline(W, H, side, cx, cy) {
     const th = i / 96 * Math.PI * 2, c = Math.cos(th), s = Math.sin(th);
     let x = a * Math.sign(c) * Math.abs(c) ** (2 / n), y = b * Math.sign(s) * Math.abs(s) ** (2 / n);
     if (t === 'aviador') { if (y < 0) { y *= 1.18; x -= a * 0.16 * (-y / b); } else y *= 0.85; }
+    if (t === 'camilo') { // lado nariz recortado abajo, lado sien un poco más profundo
+      if (y < 0 && x < 0) y *= 1 - 0.38 * (-x / a) ** 2;
+      if (y < 0 && x > 0) y *= 1 + 0.08 * (x / a);
+      if (y > 0) y *= 1 - 0.06 * (-x / a > 0 ? -x / a : 0);
+    }
     if (t === 'cateye') { if (y > 0 && x > 0) y += (x / a) ** 3 * b * 0.5; if (y < 0) y *= 0.88; }
     pts.push(new THREE.Vector2(side > 0 ? cx + x : -cx - x, cy + y));
   }
@@ -183,7 +198,15 @@ function rimGeo(side) {
   sh.holes.push(new THREE.Path(outline(P.W, P.H, side, cx, cy)));
   return ext(sh, P.D);
 }
+function saddleGeo() {
+  // puente macizo tipo silla: cubre la parte alta entre los aros con un arco para la nariz
+  const bx = P.B / 2 + P.T * 0.8, top = P.H * 0.5 + P.T * 0.6, pts = [];
+  for (let i = 0; i <= 20; i++) { const t = i / 20, x = -bx + 2 * bx * t; pts.push(new THREE.Vector2(x, top - 1.2 * Math.sin(Math.PI * t))); }
+  for (let i = 0; i <= 24; i++) { const t = i / 24, x = bx - 2 * bx * t; pts.push(new THREE.Vector2(x, -P.H * 0.1 + P.H * 0.38 * Math.sin(Math.PI * t) ** 0.8)); }
+  return ext(new THREE.Shape(pts), P.D);
+}
 function bridgeGeo() {
+  if (isCam()) return saddleGeo();
   const bx = P.B / 2 + P.T * 0.7, yb = P.H * 0.16, up = 5, top = [], bot = [];
   for (let i = 0; i <= 24; i++) {
     const t = i / 24, x = -bx + 2 * bx * t, y = yb + up * 4 * t * (1 - t);
@@ -191,8 +214,9 @@ function bridgeGeo() {
   }
   return ext(new THREE.Shape(top.concat(bot.reverse())), P.D);
 }
+function templeY() { return isCam() ? P.H / 2 + P.T - P.th / 2 - 1.5 : P.H * 0.2; }
 function endGeo(side) {
-  const x0 = P.B / 2 + P.W + P.T * 0.5, len = P.T * 0.5 + 5, h = 6, y = P.H * 0.2;
+  const x0 = P.B / 2 + P.W + P.T * 0.5, len = P.T * 0.5 + (isCam() ? 7 : 5), h = isCam() ? P.th + 2 : 6, y = templeY();
   const g = new THREE.BoxGeometry(len, h, P.D);
   g.translate(side * (x0 + len / 2), y, P.D / 2);
   return g;
@@ -204,7 +228,7 @@ function templeGeo() {
   for (let i = 0; i < c.length; i++) {
     const p = c[i], q = c[Math.min(i + 1, c.length - 1)], r = c[Math.max(i - 1, 0)];
     let dx = q[0] - r[0], dy = q[1] - r[1]; const l = Math.hypot(dx, dy) || 1; dx /= l; dy /= l;
-    const h = (5.5 - 2 * i / c.length) / 2;
+    const h = (P.th - (P.th - Math.min(P.th, 4.5) * 0.75) * (i / c.length) ** 1.3) / 2;
     top.push(new THREE.Vector2(p[0] - dy * h, p[1] + dx * h)); bot.push(new THREE.Vector2(p[0] + dy * h, p[1] - dx * h));
   }
   return ext(new THREE.Shape(top.concat(bot.reverse())), 3.5);
@@ -240,8 +264,8 @@ function rebuild() {
   front.push(bridgeGeo());
   for (const g of front) frameGroup.add(new THREE.Mesh(g, frameMat));
   // temples attached at the end pieces
-  const dx = P.W + P.T * 0.5 + 0.5, w = P.wrap * Math.PI / 180;
-  const ax = P.B / 2 + dx * Math.cos(w), az = -dx * Math.sin(w), ay = P.H * 0.2;
+  const dx = P.W + P.T * 0.5 + 0.5 + (isCam() ? 2 : 0), w = P.wrap * Math.PI / 180;
+  const ax = P.B / 2 + dx * Math.cos(w), az = -dx * Math.sin(w), ay = templeY();
   for (const side of [-1, 1]) {
     const g = templeGeo();
     g.rotateY(Math.PI / 2); // length → -z, thickness → +x
@@ -297,8 +321,9 @@ const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 function fromMeasures() {
   P.B = clamp(Math.round(M.br * 2) / 2, 14, 22);
   P.W = clamp(Math.round(M.tw - P.B - 2 * P.T - 10) / 2, 40, 62);
-  P.H = clamp(Math.round(P.W * 0.8), 26, 52);
-  P.wrap = clamp(Math.round(M.cv / 4), 0, 12);
+  const tp = TPL[P.shape];
+  P.H = clamp(Math.round(P.W * (tp ? tp.ratio : 0.8)), 26, 52);
+  P.wrap = tp ? tp.wrap : clamp(Math.round(M.cv / 4), 0, 12);
   const front = P.B + 2 * P.W + 2 * P.T + 10;
   P.splay = clamp(+(Math.atan(Math.max(0, (M.fw + 6 - front) / 2) / (P.L * 0.74)) * 180 / Math.PI).toFixed(1), 0, 12);
   $('m-wr').value = P.wrap;
