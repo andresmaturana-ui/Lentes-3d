@@ -312,20 +312,27 @@ async function getLandmarker() {
   landmarker.TESS = FaceLandmarker.FACE_LANDMARKS_TESSELATION;
   return landmarker;
 }
+let stage = '';
 async function onFile(e) {
   const f = e.target.files && e.target.files[0]; e.target.value = '';
   if (!f) return;
   try {
-    const bmp = await createImageBitmap(f, { imageOrientation: 'from-image' });
+    stage = 'al leer la foto';
+    const url = URL.createObjectURL(f);
+    const bmp = await new Promise((ok, bad) => { const im = new Image(); im.onload = () => ok(im); im.onerror = () => bad(new Error('formato de imagen no soportado')); im.src = url; });
+    bmp.width = bmp.naturalWidth; bmp.height = bmp.naturalHeight;
     const sc = Math.min(1, 1280 / Math.max(bmp.width, bmp.height));
     const c = $('photo'); c.width = Math.round(bmp.width * sc); c.height = Math.round(bmp.height * sc);
     const ctx = c.getContext('2d'); ctx.drawImage(bmp, 0, 0, c.width, c.height); c.style.display = 'block';
+    URL.revokeObjectURL(url);
+    stage = 'al cargar el detector';
     const lm = await getLandmarker();
+    stage = 'al analizar la cara';
     setStatus('Buscando tu cara…');
     const r = lm.detect(c);
     if (!r.faceLandmarks || !r.faceLandmarks.length) { setStatus('No encontré una cara. Prueba con más luz, de frente y más cerca.', true); return; }
     analyze(r.faceLandmarks[0], c, ctx, lm.TESS);
-  } catch (err) { console.error(err); setStatus('No pude procesar la foto: ' + (err && err.message ? err.message : err), true); }
+  } catch (err) { console.error(err); landmarker = null; setStatus('Error ' + stage + ': ' + (err && err.message ? err.message : err) + '. Revisa tu conexión y vuelve a intentar.', true); }
 }
 $('cam').addEventListener('change', onFile); $('pick').addEventListener('change', onFile);
 
