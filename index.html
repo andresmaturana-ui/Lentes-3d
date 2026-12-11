@@ -83,6 +83,17 @@ select{font:500 16px Inter,sans-serif;height:44px;border-radius:10px;border:1.5p
 </section>
 
 <section>
+<h2>1b. O usa un escaneo 3D (Face ID)</h2>
+<p class="note" style="margin:0 0 10px">Escanea tu cabeza con una app que use la cámara de Face ID (por ejemplo Heges o Polycam), incluyendo las orejas, y exporta en .obj, .ply o .stl. Luego márcalo aquí: la escala ya viene real, sin regla.</p>
+<div class="btns">
+<label class="btn" for="scanfile">Cargar escaneo 3D</label>
+<input class="file" id="scanfile" type="file" accept=".obj,.ply,.stl,model/stl,model/obj,application/octet-stream">
+<button class="btn" id="undo" type="button" hidden>Deshacer punto</button>
+</div>
+<p id="scanmsg" role="status" style="font-size:15px;font-weight:600;margin:10px 0 0;min-height:1.4em"></p>
+</section>
+
+<section>
 <h2>2. Medidas detectadas</h2>
 <div class="meas">
 <label>Distancia pupilar (mm)<input id="m-dp" type="number" step="0.5" inputmode="decimal" value="63"></label>
@@ -132,6 +143,7 @@ select{font:500 16px Inter,sans-serif;height:44px;border-radius:10px;border:1.5p
 <div class="seg" role="group" aria-label="Vista">
 <button type="button" data-v="photo" aria-pressed="false" disabled>En tu foto</button>
 <button type="button" data-v="worn" aria-pressed="true">3D</button>
+<button type="button" data-v="scan" aria-pressed="false" hidden>Marcar puntos</button>
 <button type="button" data-v="print" aria-pressed="false">Para imprimir</button>
 </div>
 <span class="fit" id="fit">—</span>
@@ -295,7 +307,8 @@ function rebuild() {
   updateFit();
 }
 function showView() {
-  frameGroup.visible = view !== 'print'; faceGroup.visible = view === 'worn' && !!face; printGroup.visible = view === 'print';
+  frameGroup.visible = view !== 'print' && view !== 'scan'; faceGroup.visible = view === 'worn' && !!face; printGroup.visible = view === 'print';
+  scanRoot.visible = view === 'scan';
   if (photoPlane) photoPlane.visible = view === 'photo';
   frameGroup.rotation.z = view === 'photo' ? roll : 0;
   ctl.enabled = view !== 'photo';
@@ -314,7 +327,8 @@ function updateFit() {
 }
 function setView(v) {
   view = v; for (const x of document.querySelectorAll('.seg button')) x.setAttribute('aria-pressed', x.dataset.v === v);
-  if (view === 'print') { cam.position.set(0, -160, 260); ctl.target.set(0, 0, 0); } else if (view === 'worn') { cam.position.set(120, 60, 320); ctl.target.set(0, -10, -40); }
+  if (view === 'scan' && scanRoot.children.length) { const bb = new THREE.Box3().setFromObject(scanRoot), c = bb.getCenter(new THREE.Vector3()), r = bb.getSize(new THREE.Vector3()).length(); ctl.target.copy(c); cam.position.set(c.x, c.y, c.z + r * 1.3); }
+  else if (view === 'print') { cam.position.set(0, -160, 260); ctl.target.set(0, 0, 0); } else if (view === 'worn') { cam.position.set(120, 60, 320); ctl.target.set(0, -10, -40); }
   showView();
 }
 for (const b of document.querySelectorAll('.seg button')) b.addEventListener('click', () => setView(b.dataset.v));
@@ -422,6 +436,90 @@ function analyze(L, c, ctx, tess) {
   const pb = document.querySelector('.seg button[data-v=photo]'); pb.disabled = false;
   setStatus(`Listo: escala ${ppm.toFixed(1)} px/mm a partir del iris.`);
   fromMeasures(); fitOrtho(); setView('photo');
+}
+
+// ---------- 3D scan import + point picking ----------
+const scanRoot = new THREE.Group(); scene.add(scanRoot); scanRoot.visible = false;
+const skin = new THREE.MeshStandardMaterial({ color: 0xc9b2a2, roughness: 0.8, side: THREE.DoubleSide });
+const STEPS = ['Toca el centro de tu pupila derecha (se ve a la izquierda de la pantalla)', 'Toca el centro de tu pupila izquierda', 'Toca el puente de la nariz, entre los ojos', 'Toca donde tu oreja derecha se une a la cabeza, arriba (gira el modelo)', 'Toca donde tu oreja izquierda se une a la cabeza, arriba'];
+let scanMesh = null, picks = [], markers = [];
+const smsg = (t) => { $('scanmsg').textContent = t; };
+$('scanfile').addEventListener('change', async (e) => {
+  const f = e.target.files && e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  smsg('Cargando escaneo…');
+  try {
+    const ext = f.name.split('.').pop().toLowerCase(), buf = await f.arrayBuffer();
+    const base = 'https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/loaders/';
+    let geo;
+    if (ext === 'stl') { const { STLLoader } = await import(base + 'STLLoader.js'); geo = new STLLoader().parse(buf); }
+    else if (ext === 'ply') { const { PLYLoader } = await import(base + 'PLYLoader.js'); geo = new PLYLoader().parse(buf); }
+    else if (ext === 'obj') {
+      const { OBJLoader } = await import(base + 'OBJLoader.js'); const obj = new OBJLoader().parse(new TextDecoder().decode(buf));
+      const gs = []; obj.traverse((o) => { if (o.isMesh) { const g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry; const n = new THREE.BufferGeometry(); n.setAttribute('position', g.getAttribute('position')); gs.push(n); } });
+      if (!gs.length) throw new Error('el OBJ no tiene mallas');
+      const { mergeGeometries } = await import('https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/utils/BufferGeometryUtils.js');
+      geo = gs.length > 1 ? mergeGeometries(gs) : gs[0];
+    } else throw new Error('usa un archivo .obj, .ply o .stl');
+    geo.computeBoundingBox();
+    const size = geo.boundingBox.getSize(new THREE.Vector3()), mx = Math.max(size.x, size.y, size.z);
+    const k = mx < 2 ? 1000 : mx < 60 ? 10 : 1; // metros, centímetros o milímetros
+    if (k !== 1) geo.scale(k, k, k);
+    geo.center(); geo.computeVertexNormals();
+    const col = geo.getAttribute('color');
+    const mat = col ? new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, side: THREE.DoubleSide }) : skin;
+    scanRoot.clear(); markers = []; picks = [];
+    scanMesh = new THREE.Mesh(geo, mat); scanRoot.add(scanMesh);
+    const sb = document.querySelector('.seg button[data-v=scan]'); sb.hidden = false;
+    $('undo').hidden = false; setView('scan');
+    smsg(`Escaneo de ${(mx * k).toFixed(0)} mm cargado. 1/5: ${STEPS[0]}`);
+  } catch (err) { console.error(err); smsg('No pude abrir el escaneo: ' + (err && err.message ? err.message : err)); }
+});
+let down = null;
+canvas.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; });
+canvas.addEventListener('pointerup', (e) => {
+  if (view !== 'scan' || !scanMesh || !down || picks.length >= 5) return;
+  if (Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 6) return;
+  const r = canvas.getBoundingClientRect(), ray = new THREE.Raycaster();
+  ray.setFromCamera(new THREE.Vector2((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1), cam);
+  const hit = ray.intersectObject(scanMesh, false)[0];
+  if (hit) addPick(hit.point);
+});
+function addPick(p) {
+  const m = new THREE.Mesh(new THREE.SphereGeometry(1.6, 16, 12), new THREE.MeshBasicMaterial({ color: picks.length < 2 ? 0x1f8a5b : picks.length === 2 ? 0x2563eb : 0xd9480f }));
+  m.position.copy(p); scanRoot.add(m); markers.push(m); picks.push(p.clone());
+  if (picks.length < 5) smsg(`${picks.length + 1}/5: ${STEPS[picks.length]}`);
+  else finishScan();
+}
+window.__pick = (x, y, z) => addPick(new THREE.Vector3(x, y, z));
+$('undo').addEventListener('click', () => {
+  if (!picks.length) return;
+  picks.pop(); const m = markers.pop(); scanRoot.remove(m); m.geometry.dispose();
+  if (view !== 'scan') setView('scan');
+  smsg(`${picks.length + 1}/5: ${STEPS[picks.length]}`);
+});
+function finishScan() {
+  const [pR, pL, br, eR, eL] = picks;
+  const pm = pR.clone().add(pL).multiplyScalar(0.5), em = eR.clone().add(eL).multiplyScalar(0.5);
+  const X = pL.clone().sub(pR).normalize();
+  const F = br.clone().sub(em); F.sub(X.clone().multiplyScalar(F.dot(X))).normalize();
+  const Y = new THREE.Vector3().crossVectors(F, X).normalize();
+  M.dp = pR.distanceTo(pL);
+  M.ew = eR.distanceTo(eL);
+  M.ed = Math.max(70, pm.clone().sub(em).dot(F) - 8);
+  M.fw = M.ew - 6; M.tw = Math.min(M.tw, M.ew - 10);
+  earTyped = true;
+  // alinear el escaneo con la montura: pupilas en el origen, mirando a +z, ojos 14 mm detrás del frente
+  const basis = new THREE.Matrix4().makeBasis(X, Y, F).transpose();
+  const mtx = new THREE.Matrix4().makeTranslation(0, 0, -14).multiply(basis).multiply(new THREE.Matrix4().makeTranslation(-pm.x, -pm.y, -pm.z));
+  const g = scanMesh.geometry.clone(); g.applyMatrix4(mtx); g.computeVertexNormals();
+  faceGroup.clear(); faceGroup.add(new THREE.Mesh(g, scanMesh.material)); face = true;
+  if (photoPlane) { scene.remove(photoPlane); photoPlane = null; document.querySelector('.seg button[data-v=photo]').disabled = true; }
+  roll = 0;
+  showMeasures();
+  $('mnote').textContent = 'Medidas de tu escaneo 3D. El ancho de sienes y el puente no salen de los 5 puntos: revísalos y pulsa Recalcular si hace falta.';
+  smsg(`Listo: distancia pupilar ${M.dp.toFixed(1)} mm, entre orejas ${M.ew.toFixed(0)} mm, ojo a oreja ${M.ed.toFixed(0)} mm. Mira la montura sobre tu escaneo en la vista 3D.`);
+  fromMeasures(); setView('worn');
 }
 
 // ---------- downloads ----------
