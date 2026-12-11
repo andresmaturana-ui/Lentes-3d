@@ -20,13 +20,13 @@ header p{margin:6px 0 0;color:var(--mute);max-width:68ch}
 .wrap{display:flex;flex-wrap:wrap;align-items:flex-start}
 .side{flex:1 1 360px;max-width:440px;padding:16px 20px 32px;display:flex;flex-direction:column;gap:20px}
 .stage{flex:999 1 480px;position:sticky;top:0;height:min(100vh,860px);background:var(--mint);display:flex;flex-direction:column}
-@media(max-width:860px){.side{max-width:none}.stage{position:relative;height:62vh;order:-1}}
+@media(max-width:860px){.side{max-width:none}.stage{position:sticky;top:0;z-index:2;height:48vh;order:-1}}
 #gl{flex:1;width:100%;display:block;touch-action:none}
 .bar{display:flex;flex-wrap:wrap;gap:8px;padding:10px 12px;align-items:center;color:#0b0b0b}
 .bar .fit{margin-left:auto;font-weight:600;font-size:14px;background:#fff;padding:6px 12px;border-radius:999px}
 .seg{display:flex;background:#fff;border-radius:10px;padding:3px}
 .seg button{border:0;background:transparent;color:#0b0b0b;height:38px;padding:0 12px;border-radius:8px;font:500 14px Inter,sans-serif;cursor:pointer}
-.seg button[aria-pressed=true]{background:#0b0b0b;color:#fff}
+.seg button:disabled{opacity:.4}.seg button[aria-pressed=true]{background:#0b0b0b;color:#fff}
 section{border-top:1px solid var(--line);padding-top:16px}
 section:first-child{border-top:0;padding-top:0}
 .btns{display:flex;flex-wrap:wrap;gap:8px}
@@ -123,13 +123,14 @@ select{font:500 16px Inter,sans-serif;height:44px;border-radius:10px;border:1.5p
 <div class="stage">
 <div class="bar">
 <div class="seg" role="group" aria-label="Vista">
-<button type="button" data-v="worn" aria-pressed="true">Puesta</button>
+<button type="button" data-v="photo" aria-pressed="false" disabled>En tu foto</button>
+<button type="button" data-v="worn" aria-pressed="true">3D</button>
 <button type="button" data-v="print" aria-pressed="false">Para imprimir</button>
 </div>
 <span class="fit" id="fit">—</span>
 </div>
 <canvas id="gl" aria-label="Vista 3D de la montura; arrastra para girar"></canvas>
-<p class="bar" style="margin:0;font-size:13px">Arrastra para girar · pellizca o usa la rueda para acercar</p>
+<p class="bar" id="hint" style="margin:0;font-size:13px">Arrastra para girar · pellizca o usa la rueda para acercar</p>
 </div>
 </div>
 
@@ -226,6 +227,8 @@ scene.add(new THREE.HemisphereLight(0xffffff, 0x88aa99, 2.2));
 const dl = new THREE.DirectionalLight(0xffffff, 2); dl.position.set(80, 150, 200); scene.add(dl);
 const frameMat = new THREE.MeshStandardMaterial({ color: COLORS[0][1], roughness: 0.45, metalness: 0.05 });
 const faceGroup = new THREE.Group(); scene.add(faceGroup);
+const ortho = new THREE.OrthographicCamera(-80, 80, 60, -60, 1, 2000); ortho.position.set(0, 0, 500);
+let photoPlane = null, roll = 0;
 let frameGroup = new THREE.Group(), printGroup = new THREE.Group();
 scene.add(frameGroup); scene.add(printGroup);
 
@@ -262,21 +265,32 @@ function rebuild() {
   updateFit();
 }
 function showView() {
-  frameGroup.visible = view === 'worn'; faceGroup.visible = view === 'worn' && !!face; printGroup.visible = view === 'print';
+  frameGroup.visible = view !== 'print'; faceGroup.visible = view === 'worn' && !!face; printGroup.visible = view === 'print';
+  if (photoPlane) photoPlane.visible = view === 'photo';
+  frameGroup.rotation.z = view === 'photo' ? roll : 0;
+  ctl.enabled = view !== 'photo';
+  document.getElementById('hint').textContent = view === 'photo' ? 'Mueve los deslizadores y mira cómo cambian en tu cara' : 'Arrastra para girar · pellizca o usa la rueda para acercar';
+}
+function fitOrtho() {
+  const w = canvas.clientWidth || 1, h = canvas.clientHeight || 1, half = Math.max(M.fw * 0.62, 70);
+  let hw = half, hh = half * h / w;
+  if (hh < 55) { hh = 55; hw = hh * w / h; }
+  Object.assign(ortho, { left: -hw, right: hw, top: hh + 5, bottom: -hh + 5 }); ortho.updateProjectionMatrix();
 }
 function updateFit() {
   const total = 2 * (P.B / 2 + P.W + P.T + 5) * Math.cos(P.wrap * Math.PI / 180 * 0.6);
   const d = total - M.tw, el = $('fit');
   el.textContent = Math.abs(d) <= 4 ? `Ajuste bueno · ${total.toFixed(0)} mm de ancho` : d > 0 ? `Ancha: sobra ${d.toFixed(0)} mm` : `Estrecha: faltan ${(-d).toFixed(0)} mm`;
 }
-for (const b of document.querySelectorAll('.seg button')) b.addEventListener('click', () => {
-  view = b.dataset.v; for (const x of document.querySelectorAll('.seg button')) x.setAttribute('aria-pressed', x === b);
-  if (view === 'print') { cam.position.set(0, -160, 260); ctl.target.set(0, 0, 0); } else { cam.position.set(120, 60, 320); ctl.target.set(0, -10, -40); }
+function setView(v) {
+  view = v; for (const x of document.querySelectorAll('.seg button')) x.setAttribute('aria-pressed', x.dataset.v === v);
+  if (view === 'print') { cam.position.set(0, -160, 260); ctl.target.set(0, 0, 0); } else if (view === 'worn') { cam.position.set(120, 60, 320); ctl.target.set(0, -10, -40); }
   showView();
-});
-const ro = new ResizeObserver(() => { const w = canvas.clientWidth, h = canvas.clientHeight; if (!w || !h) return; renderer.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix(); });
+}
+for (const b of document.querySelectorAll('.seg button')) b.addEventListener('click', () => setView(b.dataset.v));
+const ro = new ResizeObserver(() => { const w = canvas.clientWidth, h = canvas.clientHeight; if (!w || !h) return; renderer.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix(); fitOrtho(); });
 ro.observe(canvas);
-renderer.setAnimationLoop(() => { ctl.update(); renderer.render(scene, cam); });
+renderer.setAnimationLoop(() => { ctl.update(); renderer.render(scene, view === 'photo' ? ortho : cam); });
 
 // ---------- measurements → parameters ----------
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -296,7 +310,8 @@ $('apply').addEventListener('click', () => {
   fromMeasures();
 });
 $('sample').addEventListener('click', () => {
-  Object.assign(M, { dp: 63, tw: 136, fw: 142, br: 18, cv: 28 }); face = null; faceGroup.clear(); $('photo').style.display = 'none';
+  Object.assign(M, { dp: 63, tw: 136, fw: 142, br: 18, cv: 28 }); face = null; faceGroup.clear();
+  if (photoPlane) { scene.remove(photoPlane); photoPlane = null; } roll = 0; document.querySelector('.seg button[data-v=photo]').disabled = true; if (view === 'photo') setView('worn'); $('photo').style.display = 'none';
   showMeasures(); $('mnote').textContent = 'Valores de ejemplo. Toma una foto para usar los tuyos.'; setStatus('Usando medidas de ejemplo.'); fromMeasures();
 });
 
@@ -338,6 +353,7 @@ $('cam').addEventListener('change', onFile); $('pick').addEventListener('change'
 
 function analyze(L, c, ctx, tess) {
   const w = c.width, h = c.height;
+  const clean = document.createElement('canvas'); clean.width = w; clean.height = h; clean.getContext('2d').drawImage(c, 0, 0);
   const p = (i) => [L[i].x * w, L[i].y * h, L[i].z * w];
   const d2 = (i, j) => { const a = p(i), b = p(j); return Math.hypot(a[0] - b[0], a[1] - b[1]); };
   if (L.length < 478) { setStatus('El detector no devolvió los puntos del iris; no puedo calcular la escala.', true); return; }
@@ -361,8 +377,16 @@ function analyze(L, c, ctx, tess) {
   if (tess && tess.length) { const idx = []; for (const e of tess) idx.push(e.start, e.end); geo.setIndex(idx); faceGroup.add(new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0x2b5c45, transparent: true, opacity: 0.45 }))); }
   else faceGroup.add(new THREE.Points(geo, new THREE.PointsMaterial({ color: 0x2b5c45, size: 1.2 })));
   face = true;
+  // photo plane for try-on: image in mm, irises' midpoint at the origin
+  if (photoPlane) { scene.remove(photoPlane); photoPlane.geometry.dispose(); photoPlane.material.map.dispose(); photoPlane.material.dispose(); }
+  const tex = new THREE.CanvasTexture(clean); tex.colorSpace = THREE.SRGBColorSpace;
+  photoPlane = new THREE.Mesh(new THREE.PlaneGeometry(w / ppm, h / ppm), new THREE.MeshBasicMaterial({ map: tex, depthWrite: false }));
+  roll = -Math.atan2(b[1] - a[1], b[0] - a[0]);
+  photoPlane.position.set((w / 2 - m[0]) / ppm, -(h / 2 - m[1]) / ppm, -300);
+  photoPlane.renderOrder = -1; scene.add(photoPlane);
+  const pb = document.querySelector('.seg button[data-v=photo]'); pb.disabled = false;
   setStatus(`Listo: escala ${ppm.toFixed(1)} px/mm a partir del iris.`);
-  fromMeasures();
+  fromMeasures(); fitOrtho(); setView('photo');
 }
 
 // ---------- downloads ----------
