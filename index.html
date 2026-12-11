@@ -141,8 +141,8 @@ select{font:500 16px Inter,sans-serif;height:44px;border-radius:10px;border:1.5p
 <div class="stage">
 <div class="bar">
 <div class="seg" role="group" aria-label="Vista">
+<button type="button" data-v="worn" aria-pressed="true">Malla 3D</button>
 <button type="button" data-v="photo" aria-pressed="false" disabled>En tu foto</button>
-<button type="button" data-v="worn" aria-pressed="true">3D</button>
 <button type="button" data-v="scan" aria-pressed="false" hidden>Marcar puntos</button>
 <button type="button" data-v="print" aria-pressed="false">Para imprimir</button>
 </div>
@@ -435,7 +435,7 @@ function analyze(L, c, ctx, tess) {
   photoPlane.renderOrder = -1; scene.add(photoPlane);
   const pb = document.querySelector('.seg button[data-v=photo]'); pb.disabled = false;
   setStatus(`Listo: escala ${ppm.toFixed(1)} px/mm a partir del iris.`);
-  fromMeasures(); fitOrtho(); setView('photo');
+  fromMeasures(); fitOrtho(); setView('worn');
 }
 
 // ---------- 3D scan import + point picking ----------
