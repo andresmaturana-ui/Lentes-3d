@@ -324,7 +324,7 @@ function earGeo() {
 function skullGeo(rx, up, down, rzF, rzB) {
   // esfera deformada con transiciones suaves: frente, cara aplanada (ahí va tu malla), nuca y base hacia el cuello
   const ss = (t) => { t = Math.min(1, Math.max(0, t)); return t * t * (3 - 2 * t); };
-  const g = new THREE.SphereGeometry(1, 56, 40), p = g.getAttribute('position'), v = new THREE.Vector3();
+  const g = new THREE.SphereGeometry(1, 96, 72), p = g.getAttribute('position'), v = new THREE.Vector3();
   for (let i = 0; i < p.count; i++) {
     v.fromBufferAttribute(p, i);
     const { x, y, z } = v, low = ss((-y - 0.3) / 0.6);
@@ -338,14 +338,43 @@ function skullGeo(rx, up, down, rzF, rzB) {
   g.computeVertexNormals();
   return g;
 }
-let faceKind = '';
+let faceKind = '', facePts = null;
+const OVAL = [10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109];
+// pega el frente del cráneo a la superficie de tu cara: una sola malla cara + cráneo
+function conformToFace(g, ox, oy, oz) {
+  if (!facePts) return;
+  const F = facePts, n = F.length / 3, poly = OVAL.map((i) => [F[i * 3], F[i * 3 + 1]]);
+  const inside = (x, y) => { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const [xi, yi] = poly[i], [xj, yj] = poly[j]; if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) c = !c; } return c; };
+  const edgeDist = (x, y) => { let m = 1e9; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const [ax, ay] = poly[j], [bx, by] = poly[i], dx = bx - ax, dy = by - ay, t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy))); m = Math.min(m, Math.hypot(x - ax - t * dx, y - ay - t * dy)); } return m; };
+  const zAt = (x, y) => { // promedio ponderado de los 4 puntos de la cara más cercanos
+    const best = [[1e9, 0], [1e9, 0], [1e9, 0], [1e9, 0]];
+    for (let i = 0; i < n; i++) { const d = (F[i * 3] - x) ** 2 + (F[i * 3 + 1] - y) ** 2; if (d < best[3][0]) { best[3] = [d, F[i * 3 + 2]]; best.sort((a, b) => a[0] - b[0]); } }
+    let w = 0, z = 0; for (const [d, zz] of best) { const k = 1 / (d + 1); w += k; z += k * zz; } return z / w;
+  };
+  const p = g.getAttribute('position'), chinY = F[152 * 3 + 1], topY = F[10 * 3 + 1], topZ = F[10 * 3 + 2];
+  // frente del cráneo a la altura de tu frente (sin "visera")
+  let sk = -1e9; for (let i = 0; i < p.count; i++) if (Math.abs(p.getX(i)) < 6 && Math.abs(p.getY(i) + oy - topY) < 6) sk = Math.max(sk, p.getZ(i));
+  if (sk > 0) { const f = (topZ - 2 - oz) / sk; for (let i = 0; i < p.count; i++) if (p.getZ(i) > 0) p.setZ(i, p.getZ(i) * f); }
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i) + ox, y = p.getY(i) + oy, z = p.getZ(i) + oz;
+    if (z < oz || y < chinY) continue; // sólo la mitad delantera, sobre el mentón
+    const inn = inside(x, y), d = inn ? 0 : edgeDist(x, y), w = inn ? 1 : Math.max(0, 1 - d / 22);
+    if (w <= 0) continue;
+    if (!inn && Math.abs(zAt(x, y) - z) > 30) continue; // a los lados no estira la malla
+    const wy = Math.min(1, (y - chinY) / 25), wv = w * wy * wy * (3 - 2 * wy); // se desvanece hacia el mentón: sin láminas debajo
+    const fz = zAt(x, y) - 0.6, ws = wv * wv * (3 - 2 * wv);
+    p.setZ(i, (z + (fz - z) * ws) - oz);
+  }
+  g.computeVertexNormals();
+}
 function buildHead() {
   headGroup.traverse((o) => o.geometry && o.geometry.dispose()); headGroup.clear();
   if (faceKind !== 'photo') return;
   // oreja: a "nariz a oreja" detrás del puente; cráneo: detrás de la cara, sin taparla
   const earZ = -6 - M.ne, earX = M.ew / 2, earY = -2;
   const cz = earZ + 10, rzF = (-10 - cz) / 0.82, rzB = cz - (earZ - 95), cy = 8;
-  const head = meshOf(skullGeo(earX + 1, 118, 120, rzF, rzB), true);
+  const sg = skullGeo(earX + 1, 118, 120, rzF, rzB); conformToFace(sg, 0, cy, cz);
+  const head = meshOf(sg, true);
   head.position.set(0, cy, cz);
   headGroup.add(head);
   const neck = meshOf(new THREE.CylinderGeometry(44, 50, 120, 40, 6, true), true);
@@ -354,7 +383,9 @@ function buildHead() {
     const eg = new THREE.Group();
     for (const g of earGeo()) eg.add(meshOf(g, false));
     // plano de la oreja: u hacia atrás (-z), v arriba (y), espesor hacia afuera (±x); separada ~20° de la cabeza
-    eg.rotation.y = sx > 0 ? Math.PI / 2 - 0.35 : -Math.PI / 2 - 0.35;
+    eg.rotation.y = sx > 0 ? Math.PI / 2 - 0.35 : Math.PI / 2 + 0.35;
+    if (sx < 0) eg.scale.z = -1; // oreja izquierda = espejo de la derecha (hacia atrás y hacia afuera)
+    eg.rotateZ(-0.26); // la oreja se inclina ~15° hacia atrás
     eg.position.set(sx * (earX - 2), earY, earZ);
     headGroup.add(eg);
     const dot = new THREE.Mesh(new THREE.SphereGeometry(2, 12, 8), new THREE.MeshBasicMaterial({ color: 0xd9480f }));
@@ -521,8 +552,9 @@ function drawEar(k) {
 async function autoEars() {
   vmsg('Buscando tus orejas en las fotos de lado…');
   const res = [];
-  for (let k = 0; k < 2; k++) { if (!sideData[k]) return; const r = await detectEar(sideData[k]); sideData[k].ear = r.pt; res.push(r.auto); drawEar(k); }
-  for (const [k, id] of [[0, 'capA'], [1, 'capB']]) $(id).textContent = `Lado ${k + 1} (${Math.round(Math.abs(sideData[k].yaw) * 180 / Math.PI)}°): ${res[k] ? 'oreja encontrada' : 'oreja estimada (el pelo la tapa)'}. Si el punto no está donde la oreja se une arriba, toca el lugar correcto.`;
+  const out = [false, false];
+  for (let k = 0; k < 2; k++) { if (!sideData[k]) return; const d = sideData[k], r = await detectEar(d); out[k] = r.pt[0] < 0 || r.pt[0] > d.W; r.pt[0] = clamp(r.pt[0], 4, d.W - 4); d.ear = r.pt; res.push(r.auto); drawEar(k); }
+  for (const [k, id] of [[0, 'capA'], [1, 'capB']]) $(id).textContent = `Lado ${k + 1} (${Math.round(Math.abs(sideData[k].yaw) * 180 / Math.PI)}°): ${out[k] ? 'tu oreja quedó fuera de la foto; escanea de nuevo girando más y con la cabeza centrada' : res[k] ? 'oreja encontrada' : 'oreja estimada (el pelo la tapa)'}. Si el punto no está donde la oreja se une arriba, toca el lugar correcto.`;
   earsFromVideo();
 }
 let stage = '';
@@ -580,7 +612,7 @@ function analyze(L, c, ctx, tess) {
   const m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
   const pos = new Float32Array(L.length * 3);
   for (let i = 0; i < L.length; i++) { const q = p(i); pos[i * 3] = (q[0] - m[0]) / ppm; pos[i * 3 + 1] = -(q[1] - m[1]) / ppm; pos[i * 3 + 2] = -(q[2] - m[2]) / ppm - 14; }
-  faceGroup.clear();
+  faceGroup.clear(); facePts = pos;
   const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   if (tess && tess.length) { const idx = []; for (const e of tess) idx.push(e.start, e.end); geo.setIndex(idx); faceGroup.add(new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0x2b5c45, transparent: true, opacity: 0.45 }))); }
   else faceGroup.add(new THREE.Points(geo, new THREE.PointsMaterial({ color: 0x2b5c45, size: 1.2 })));
@@ -716,7 +748,7 @@ async function startLive() {
     const c = document.createElement('canvas'); c.width = W; c.height = H; const ctx = c.getContext('2d', { willReadFrequently: true });
     live = { stream, front: null, A: null, B: null, top: null, seen: 0, ratio0: 0, W, H, lm };
     const noseRatio = (L) => { const ey = (L[33].y + L[263].y) / 2; return (L[1].y - ey) / (L[152].y - ey); };
-    const deg = (y) => Math.round(Math.abs(y) * 180 / Math.PI), GOAL = 0.6; // ~35°
+    const deg = (y) => Math.round(Math.abs(y) * 180 / Math.PI), GOAL = 0.85; // ~50°: a menos giro la oreja no se ve
     const tick = () => {
       if (!live) return;
       ctx.drawImage(v, 0, 0, W, H);
@@ -741,12 +773,16 @@ async function startLive() {
           const q = sharpness(ctx, L, W, H) * (1 - Math.abs(yaw) / 0.24);
           if (!live.front || q > live.front.q) { live.front = Object.assign(fr(), { q }); live.ratio0 = noseRatio(L); }
         }
-        if (live.front && yaw < 0 && (!live.A || yaw < live.A.yaw)) live.A = fr();
-        if (live.front && yaw > 0 && (!live.B || yaw > live.B.yaw)) live.B = fr();
-        const a = live.A ? deg(live.A.yaw) : 0, b = live.B ? deg(live.B.yaw) : 0;
+        // la oreja tiene que quedar dentro de la imagen: se estima detrás del contorno visible de la cara
+        const nx = L[1].x, ex = Math.abs(L[234].x - nx) > Math.abs(L[454].x - nx) ? L[234].x : L[454].x, fh = Math.abs(L[10].y - L[152].y) * H / W;
+        const earX = ex + Math.sign(ex - nx) * 0.3 * fh, earIn = earX > 0.03 && earX < 0.97;
+        if (live.front && earIn && yaw < 0 && (!live.A || yaw < live.A.yaw)) live.A = fr();
+        if (live.front && earIn && yaw > 0 && (!live.B || yaw > live.B.yaw)) live.B = fr();
+        const a = live.A ? deg(live.A.yaw) : 0, b = live.B ? deg(live.B.yaw) : 0, G = deg(GOAL);
         if (!live.front) vmsg('Mira de frente a la cámara…');
-        else if (a < 35 && b < 35) vmsg(`✓ Frente. Ahora gira despacio la cabeza (o mueve el brazo) hacia un lado… ${Math.max(a, b)}°`);
-        else if (a < 35 || b < 35) vmsg(`✓ Un lado (${Math.max(a, b)}°). Ahora hacia el otro lado… ${Math.min(a, b)}°`);
+        else if (!earIn && Math.abs(yaw) > 0.4) vmsg('Tu oreja queda fuera de la imagen: aleja un poco el teléfono o centra tu cabeza.');
+        else if (a < G && b < G) vmsg(`✓ Frente. Ahora gira despacio la cabeza (o mueve el brazo) hacia un lado, hasta que se vea tu oreja… ${Math.max(a, b)}° de ${G}°`);
+        else if (a < G || b < G) vmsg(`✓ Un lado (${Math.max(a, b)}°). Ahora hacia el otro lado… ${Math.min(a, b)}° de ${G}°`);
         if (live.front && live.A && live.B && -live.A.yaw > GOAL && live.B.yaw > GOAL) vmsg('✓ Frente y lados. Último: inclina la cabeza hacia abajo, mirando de frente…');
       } else if (++live.seen % 10 === 0) vmsg('No veo tu cara: acércate y busca más luz.');
       setTimeout(tick, 60);
