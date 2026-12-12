@@ -484,27 +484,44 @@ async function onVideo(e) {
   if (!f) return;
   const url = URL.createObjectURL(f);
   try {
-    const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.setAttribute('playsinline', ''); v.preload = 'auto'; v.src = url;
-    await new Promise((ok, bad) => { v.onloadeddata = ok; v.onerror = () => bad(new Error('no pude abrir el video')); });
-    try { await v.play(); v.pause(); } catch {}
+    const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.setAttribute('playsinline', ''); v.setAttribute('muted', ''); v.preload = 'auto';
+    v.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0.01;pointer-events:none';
+    document.body.appendChild(v); v.src = url;
+    await new Promise((ok, bad) => { v.onloadedmetadata = ok; v.onerror = () => bad(new Error('no pude abrir el video')); });
+    vmsg('Leyendo el video…');
+    const sc = Math.min(1, 640 / Math.max(v.videoWidth || 640, v.videoHeight || 640));
+    const W = Math.round((v.videoWidth || 640) * sc), H = Math.round((v.videoHeight || 480) * sc);
+    const c = document.createElement('canvas'); c.width = W; c.height = H; const ctx = c.getContext('2d', { willReadFrequently: true });
+    // 1) reproducir y guardar cuadros (Safari en iPhone entrega cuadros negros si solo se salta en el video)
+    const shots = [], dur = v.duration && isFinite(v.duration) ? v.duration : 8, every = Math.max(0.15, dur / 40);
+    let last = -1;
+    const grab = () => { if (v.currentTime - last < every) return; last = v.currentTime; ctx.drawImage(v, 0, 0, W, H); shots.push(ctx.getImageData(0, 0, W, H)); };
+    await new Promise((ok) => {
+      const done = () => ok();
+      v.onended = done; setTimeout(done, (dur + 4) * 1000);
+      if (v.requestVideoFrameCallback) { const cb = () => { grab(); if (!v.ended) v.requestVideoFrameCallback(cb); }; v.requestVideoFrameCallback(cb); }
+      else { const t = setInterval(() => { if (v.ended) clearInterval(t); else grab(); }, 60); }
+      v.play().catch(() => { vmsg('Toca de nuevo "Elegir video": Safari no dejó reproducirlo.'); ok(); });
+    });
+    v.pause(); v.remove();
+    if (!shots.length) { vmsg('Safari no entregó imágenes del video. Prueba con "Elegir video" desde tus fotos.'); return; }
+    const lum = (img) => { let t = 0; for (let i = 0; i < img.data.length; i += 400) t += img.data[i] + img.data[i + 1] + img.data[i + 2]; return t / (img.data.length / 400) / 3; };
+    if (shots.every((im) => lum(im) < 6)) { vmsg('El video llegó en negro al navegador. Prueba con "Elegir video" o graba con la app Cámara y luego elígelo.'); return; }
+    // 2) detectar la cara en cada cuadro
     const lm = await getLandmarker();
-    const dur = v.duration || 6, N = Math.min(60, Math.max(12, Math.round(dur * 6)));
-    const sc = Math.min(1, 720 / Math.max(v.videoWidth, v.videoHeight));
-    const W = Math.round(v.videoWidth * sc), H = Math.round(v.videoHeight * sc);
-    const c = document.createElement('canvas'); c.width = W; c.height = H; const ctx = c.getContext('2d');
     const frames = [];
-    for (let i = 0; i < N; i++) {
-      vmsg(`Analizando el video… ${Math.round(i / N * 100)}%`);
-      await new Promise((ok) => { v.onseeked = ok; v.currentTime = dur * (i + 0.5) / N; setTimeout(ok, 1500); });
-      ctx.drawImage(v, 0, 0, W, H);
+    for (let i = 0; i < shots.length; i++) {
+      vmsg(`Buscando tu cara… ${Math.round(i / shots.length * 100)}%`);
+      await new Promise((r) => setTimeout(r, 0));
+      ctx.putImageData(shots[i], 0, 0);
       const r = lm.detect(c);
       if (!r.faceLandmarks || !r.faceLandmarks.length) continue;
       const m = r.facialTransformationMatrixes && r.facialTransformationMatrixes[0] ? r.facialTransformationMatrixes[0].data : null;
       const L = r.faceLandmarks[0];
-      const yaw = m ? Math.atan2(m[8], m[10]) : Math.atan2(L[454].z - L[234].z, L[454].x - L[234].x) * -1;
-      frames.push({ yaw, L, img: ctx.getImageData(0, 0, W, H) });
+      const yaw = m ? Math.atan2(m[8], m[10]) : -Math.atan2(L[454].z - L[234].z, L[454].x - L[234].x);
+      frames.push({ yaw, L, img: shots[i] });
     }
-    if (frames.length < 3) { vmsg('No encontré tu cara en el video. Prueba con más luz y la cara más cerca.'); return; }
+    if (frames.length < 3) { vmsg(`Encontré tu cara en ${frames.length} de ${shots.length} cuadros. Prueba con más luz, la cara más grande en la pantalla y moviéndote más lento.`); return; }
     frames.sort((a, b) => a.yaw - b.yaw);
     const front = frames.reduce((a, b) => (Math.abs(b.yaw) < Math.abs(a.yaw) ? b : a));
     const A = frames[0], B = frames[frames.length - 1];
