@@ -92,6 +92,7 @@ select{font:500 16px Inter,sans-serif;height:44px;border-radius:10px;border:1.5p
 <input class="file" id="vidpick" type="file" accept="video/*">
 </div>
 <p id="vidmsg" role="status" style="font-size:15px;font-weight:600;margin:10px 0 0;min-height:1.4em"></p>
+<video id="vprev" playsinline muted hidden style="width:100%;max-height:320px;border-radius:10px;margin-top:8px;background:#000"></video>
 <div id="sides" hidden style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:8px">
 <figure style="margin:0"><canvas id="sideA" style="width:100%;border-radius:10px;touch-action:manipulation" aria-label="Foto de un lado: toca la oreja"></canvas><figcaption class="note" id="capA">Lado 1: toca donde la oreja se une a la cabeza, arriba</figcaption></figure>
 <figure style="margin:0"><canvas id="sideB" style="width:100%;border-radius:10px;touch-action:manipulation" aria-label="Foto del otro lado: toca la oreja"></canvas><figcaption class="note" id="capB">Lado 2: toca donde la oreja se une a la cabeza, arriba</figcaption></figure>
@@ -482,12 +483,12 @@ let sideData = [null, null];
 async function onVideo(e) {
   const f = e.target.files && e.target.files[0]; e.target.value = '';
   if (!f) return;
+  vmsg(`Video recibido (${(f.size / 1e6).toFixed(1)} MB). Preparándolo…`);
   const url = URL.createObjectURL(f);
+  const v = $('vprev');
   try {
-    const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.setAttribute('playsinline', ''); v.setAttribute('muted', ''); v.preload = 'auto';
-    v.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0.01;pointer-events:none';
-    document.body.appendChild(v); v.src = url;
-    await new Promise((ok, bad) => { v.onloadedmetadata = ok; v.onerror = () => bad(new Error('no pude abrir el video')); });
+    v.muted = true; v.playsInline = true; v.hidden = false; v.src = url; v.load();
+    await new Promise((ok, bad) => { v.onloadedmetadata = ok; v.onerror = () => bad(new Error('el navegador no pudo abrir este video (' + (f.type || 'formato desconocido') + ')')); setTimeout(() => bad(new Error('el video no cargó en 15 s')), 15000); });
     vmsg('Leyendo el video…');
     const sc = Math.min(1, 640 / Math.max(v.videoWidth || 640, v.videoHeight || 640));
     const W = Math.round((v.videoWidth || 640) * sc), H = Math.round((v.videoHeight || 480) * sc);
@@ -498,12 +499,12 @@ async function onVideo(e) {
     const grab = () => { if (v.currentTime - last < every) return; last = v.currentTime; ctx.drawImage(v, 0, 0, W, H); shots.push(ctx.getImageData(0, 0, W, H)); };
     await new Promise((ok) => {
       const done = () => ok();
-      v.onended = done; setTimeout(done, (dur + 4) * 1000);
+      v.onended = done; let tm = setTimeout(done, (dur + 4) * 1000);
       if (v.requestVideoFrameCallback) { const cb = () => { grab(); if (!v.ended) v.requestVideoFrameCallback(cb); }; v.requestVideoFrameCallback(cb); }
       else { const t = setInterval(() => { if (v.ended) clearInterval(t); else grab(); }, 60); }
-      v.play().catch(() => { vmsg('Toca de nuevo "Elegir video": Safari no dejó reproducirlo.'); ok(); });
+      v.play().catch((er) => { clearTimeout(tm); tm = setTimeout(done, 90000); vmsg('El navegador no dejó reproducir el video solo. Toca ▶︎ en el video para que lo lea.'); v.controls = true; });
     });
-    v.pause(); v.remove();
+    v.pause(); v.hidden = true;
     if (!shots.length) { vmsg('Safari no entregó imágenes del video. Prueba con "Elegir video" desde tus fotos.'); return; }
     const lum = (img) => { let t = 0; for (let i = 0; i < img.data.length; i += 400) t += img.data[i] + img.data[i + 1] + img.data[i + 2]; return t / (img.data.length / 400) / 3; };
     if (shots.every((im) => lum(im) < 6)) { vmsg('El video llegó en negro al navegador. Prueba con "Elegir video" o graba con la app Cámara y luego elígelo.'); return; }
@@ -539,7 +540,7 @@ async function onVideo(e) {
     $('sides').hidden = false;
     vmsg('Listo. Toca la oreja en las dos fotos de lado.');
   } catch (err) { console.error(err); vmsg('No pude procesar el video: ' + (err && err.message ? err.message : err)); }
-  finally { URL.revokeObjectURL(url); }
+  finally { setTimeout(() => URL.revokeObjectURL(url), 1000); v.controls = false; v.hidden = true; }
 }
 $('vidcam').addEventListener('change', onVideo); $('vidpick').addEventListener('change', onVideo);
 for (const [k, id] of [[0, 'sideA'], [1, 'sideB']]) $(id).addEventListener('click', (e) => {
