@@ -300,9 +300,12 @@ let photoPlane = null, roll = 0;
 // cabeza completa aproximada (para foto/cámara): elipsoide a tu medida + orejas
 const headGroup = new THREE.Group(); scene.add(headGroup);
 // cabeza y orejas como malla, igual que la cara: relleno claro semitransparente (tapa las líneas de atrás) + líneas verdes
-const headMat = new THREE.MeshStandardMaterial({ color: 0xf2f7f3, roughness: 1, transparent: true, opacity: 0.55, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
-const headLine = new THREE.LineBasicMaterial({ color: 0x2b5c45, transparent: true, opacity: 0.32 });
-const meshOf = (g, wire) => { const o = new THREE.Group(); o.add(new THREE.Mesh(g, headMat)); o.add(new THREE.LineSegments(wire ? new THREE.WireframeGeometry(g) : new THREE.EdgesGeometry(g, 22), headLine)); return o; };
+// color = qué tan real es: piel cálida = medido de tu cara; gris = estimado (forma estándar ajustada a tus medidas)
+const headMat = new THREE.MeshStandardMaterial({ color: 0xd9dcdf, roughness: 0.85, transparent: true, opacity: 0.9, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
+const headMatV = headMat.clone(); headMatV.color.set(0xffffff); headMatV.vertexColors = true;
+const C_EST = [0.85, 0.86, 0.875], C_MEAS = [0.93, 0.78, 0.66];
+const headLine = new THREE.LineBasicMaterial({ color: 0x2b5c45, transparent: true, opacity: 0.12 });
+const meshOf = (g, wire) => { const o = new THREE.Group(); o.add(new THREE.Mesh(g, g.getAttribute('color') ? headMatV : headMat)); o.add(new THREE.LineSegments(wire ? new THREE.WireframeGeometry(g) : new THREE.EdgesGeometry(g, 22), headLine)); return o; };
 // contorno de oreja (mm). Origen: unión de arriba (donde apoya la varilla); u = hacia atrás, v = hacia arriba
 const EAR_OUT = [[0,0],[2,6],[8,11],[16,13],[24,11],[30,5],[33,-5],[33,-18],[30,-30],[25,-40],[20,-48],[16,-56],[11,-62],[5,-64],[0,-61],[-2,-54],[0,-47],[3,-42],[2,-30],[-1,-22],[0,-12],[-1,-5]];
 const EAR_IN = [[6,-4],[14,2],[22,1],[27,-6],[28,-18],[24,-30],[18,-38],[11,-42],[6,-38],[5,-26],[4,-14]];
@@ -352,6 +355,7 @@ function conformToFace(g, ox, oy, oz) {
     let w = 0, z = 0; for (const [d, zz] of best) { const k = 1 / (d + 1); w += k; z += k * zz; } return z / w;
   };
   const p = g.getAttribute('position'), chinY = F[152 * 3 + 1], topY = F[10 * 3 + 1], topZ = F[10 * 3 + 2];
+  const col = new Float32Array(p.count * 3); for (let i = 0; i < p.count; i++) col.set(C_EST, i * 3); g.setAttribute('color', new THREE.BufferAttribute(col, 3));
   // frente del cráneo a la altura de tu frente (sin "visera")
   let sk = -1e9; for (let i = 0; i < p.count; i++) if (Math.abs(p.getX(i)) < 6 && Math.abs(p.getY(i) + oy - topY) < 6) sk = Math.max(sk, p.getZ(i));
   if (sk > 0) { const f = (topZ - 2 - oz) / sk; for (let i = 0; i < p.count; i++) if (p.getZ(i) > 0) p.setZ(i, p.getZ(i) * f); }
@@ -361,11 +365,56 @@ function conformToFace(g, ox, oy, oz) {
     const inn = inside(x, y), d = inn ? 0 : edgeDist(x, y), w = inn ? 1 : Math.max(0, 1 - d / 22);
     if (w <= 0) continue;
     if (!inn && Math.abs(zAt(x, y) - z) > 30) continue; // a los lados no estira la malla
-    const wy = Math.min(1, (y - chinY) / 25), wv = w * wy * wy * (3 - 2 * wy); // se desvanece hacia el mentón: sin láminas debajo
-    const fz = zAt(x, y) - 0.6, ws = wv * wv * (3 - 2 * wv);
+    const fz = zAt(x, y) - 0.6, ws = w * w * (3 - 2 * w);
     p.setZ(i, (z + (fz - z) * ws) - oz);
+    if (inn) col.set(C_MEAS, i * 3); else for (let j = 0; j < 3; j++) col[i * 3 + j] = C_EST[j] + (C_MEAS[j] - C_EST[j]) * ws * 0.5;
   }
   g.computeVertexNormals();
+}
+// cuello + papada: superficie que parte en tu mandíbula (de oreja a oreja por el mentón) y la nuca, y baja hasta el cuello
+function neckGeo(cz, earX, rzB, skull, cy) {
+  const F = facePts, NA = 72, NR = 26, Y1 = -210;
+  const jaw = OVAL.slice(8, 29).map((i) => [F[i * 3], F[i * 3 + 1], F[i * 3 + 2]]); // 454 → mentón → 234
+  const ring0 = [];
+  for (let k = 0; k < NA; k++) {
+    const ph = (k / NA) * Math.PI * 2, dx = Math.sin(ph), dz = Math.cos(ph);
+    let hit = null; // rayo desde el centro de la cabeza hacia la mandíbula (vista desde arriba)
+    for (let i = 0; i + 1 < jaw.length; i++) {
+      const [ax, ay, az] = jaw[i], [bx, by, bz] = jaw[i + 1], ex = bx - ax, ez = bz - az, den = dx * ez - dz * ex;
+      if (Math.abs(den) < 1e-9) continue;
+      const t = ((ax) * ez - (az - cz) * ex) / den, u = ((ax) * dz - (az - cz) * dx) / den;
+      if (t > 0 && u >= 0 && u <= 1 && (!hit || t > hit[0])) hit = [t, ay + (by - ay) * u];
+    }
+    if (hit) ring0.push([dx * hit[0], hit[1] - 2, cz + dz * hit[0]]);
+    else { // nuca: radio del cráneo a esa altura y ángulo (un poco hacia adentro para que quede unido)
+      const yb = -48, sp = skull.getAttribute('position'); let r = 0;
+      for (let i = 0; i < sp.count; i++) { const x = sp.getX(i), y = sp.getY(i) + cy, z = sp.getZ(i); if (Math.abs(y - yb) > 5) continue; const rr = Math.hypot(x, z); if ((x * dx + z * dz) / (rr || 1) > 0.995) r = Math.max(r, rr); }
+      r = (r || 60) - 3; ring0.push([dx * r, yb, cz + dz * r]);
+    }
+  }
+  for (let pass = 0; pass < 3; pass++) for (let k = 0; k < NA; k++) { // suaviza la unión mandíbula–nuca
+    const a = ring0[(k + NA - 1) % NA], c = ring0[(k + 1) % NA], q = ring0[k];
+    if (Math.abs(a[1] - c[1]) > 8 || Math.abs(q[1] - (a[1] + c[1]) / 2) > 4) for (let j = 0; j < 3; j++) q[j] = q[j] * 0.5 + (a[j] + c[j]) * 0.25;
+  }
+  const pos = [], idx = [];
+  for (let r = 0; r <= NR; r++) {
+    const t = r / NR;
+    for (let k = 0; k < NA; k++) {
+      const ph = (k / NA) * Math.PI * 2, dx = Math.sin(ph), dz = Math.cos(ph), q = ring0[k];
+      const y = q[1] + (Y1 - q[1]) * t;
+      const nt = Math.min(1, Math.max(0, (y + 130) / -80)); // el cuello se ensancha y avanza hacia los hombros
+      const ncz = cz + 4 + 10 * nt, nrx = 50 + 12 * nt, nrz = 46 + 8 * nt;
+      const nx = dx * nrx, nz = ncz + dz * nrz;
+      const front = Math.max(0, dz); // la papada: bajo el mentón cae suave antes de entrar al cuello
+      const tt = Math.min(1, t / (0.42 + 0.12 * front)), e = tt * tt * (3 - 2 * tt);
+      pos.push(q[0] + (nx - q[0]) * e, y, q[2] + (nz - q[2]) * (e * (1 - 0.35 * front * (1 - e))));
+    }
+  }
+  for (let r = 0; r < NR; r++) for (let k = 0; k < NA; k++) {
+    const a = r * NA + k, b = r * NA + (k + 1) % NA, c = a + NA, d = b + NA; idx.push(a, c, b, b, c, d);
+  }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals();
+  return g;
 }
 function buildHead() {
   headGroup.traverse((o) => o.geometry && o.geometry.dispose()); headGroup.clear();
@@ -373,12 +422,18 @@ function buildHead() {
   // oreja: a "nariz a oreja" detrás del puente; cráneo: detrás de la cara, sin taparla
   const earZ = -6 - M.ne, earX = M.ew / 2, earY = -2;
   const cz = earZ + 10, rzF = (-10 - cz) / 0.82, rzB = cz - (earZ - 95), cy = 8;
-  const sg = skullGeo(earX + 1, 118, 120, rzF, rzB); conformToFace(sg, 0, cy, cz);
+  const chinY = facePts ? facePts[152 * 3 + 1] : -80;
+  const sg = skullGeo(earX + 1, 118, facePts ? cy - chinY + 4 : 120, rzF, rzB); conformToFace(sg, 0, cy, cz);
+  if (facePts) { // debajo de la nuca el cráneo se mete dentro del cuello (no asoma por detrás)
+    const sp = sg.getAttribute('position');
+    for (let i = 0; i < sp.count; i++) { const y = sp.getY(i) + cy, z = sp.getZ(i); if (y > -48 || z > 10) continue; const k = 1 - 0.4 * Math.min(1, (-48 - y) / 25); sp.setX(i, sp.getX(i) * k); sp.setZ(i, z * k); }
+    sg.computeVertexNormals();
+  }
   const head = meshOf(sg, true);
   head.position.set(0, cy, cz);
   headGroup.add(head);
-  const neck = meshOf(new THREE.CylinderGeometry(44, 50, 120, 40, 6, true), true);
-  neck.scale.set(1, 1, 0.92); neck.position.set(0, -105, cz - 12); headGroup.add(neck);
+  if (facePts) headGroup.add(meshOf(neckGeo(cz, earX, rzB, sg, cy), true));
+  else { const neck = meshOf(new THREE.CylinderGeometry(44, 50, 120, 40, 6, true), true); neck.scale.set(1, 1, 0.92); neck.position.set(0, -105, cz - 12); headGroup.add(neck); }
   for (const sx of [-1, 1]) { // oreja anatómica: la unión de arriba queda en el punto medido
     const eg = new THREE.Group();
     for (const g of earGeo()) eg.add(meshOf(g, false));
@@ -434,7 +489,7 @@ function showView() {
   if (photoPlane) photoPlane.visible = view === 'photo';
   frameGroup.rotation.z = view === 'photo' ? roll : 0;
   ctl.enabled = view !== 'photo'; $('meshlbl').hidden = view !== 'photo';
-  document.getElementById('hint').textContent = view === 'photo' ? 'Mueve los deslizadores y mira cómo cambian en tu cara' : view === 'worn' && faceKind === 'photo' ? 'Líneas: tu cara medida · cabeza y orejas: forma anatómica ajustada a tus medidas (ancho entre orejas, nariz a oreja) · punto rojo: donde apoya la varilla. Arrastra para girar.' : 'Arrastra para girar · pellizca o usa la rueda para acercar';
+  document.getElementById('hint').textContent = view === 'photo' ? 'Mueve los deslizadores y mira cómo cambian en tu cara' : view === 'worn' && faceKind === 'photo' ? 'Color piel: tu cara, medida · gris: estimado (cráneo, cuello y forma de las orejas; sólo su posición y separación salen de tus medidas) · punto rojo: donde apoya la varilla. Arrastra para girar.' : 'Arrastra para girar · pellizca o usa la rueda para acercar';
 }
 function fitOrtho() {
   const w = canvas.clientWidth || 1, h = canvas.clientHeight || 1, half = Math.max(M.fw * 0.62, 70);
@@ -614,7 +669,7 @@ function analyze(L, c, ctx, tess) {
   for (let i = 0; i < L.length; i++) { const q = p(i); pos[i * 3] = (q[0] - m[0]) / ppm; pos[i * 3 + 1] = -(q[1] - m[1]) / ppm; pos[i * 3 + 2] = -(q[2] - m[2]) / ppm - 14; }
   faceGroup.clear(); facePts = pos;
   const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  if (tess && tess.length) { const idx = []; for (const e of tess) idx.push(e.start, e.end); geo.setIndex(idx); faceGroup.add(new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0x2b5c45, transparent: true, opacity: 0.45 }))); }
+  if (tess && tess.length) { const idx = []; for (const e of tess) idx.push(e.start, e.end); geo.setIndex(idx); faceGroup.add(new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0x2b5c45, transparent: true, opacity: 0.3 }))); }
   else faceGroup.add(new THREE.Points(geo, new THREE.PointsMaterial({ color: 0x2b5c45, size: 1.2 })));
   face = true; faceKind = 'photo';
   // photo plane for try-on: image in mm, irises' midpoint at the origin
