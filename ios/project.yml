@@ -1,0 +1,21 @@
+# Opcional: genera el proyecto de Xcode con XcodeGen (brew install xcodegen && xcodegen)
+name: Lentes3D
+options:
+  bundleIdPrefix: cl.lentes3d
+  deploymentTarget:
+    iOS: "17.0"
+targets:
+  Lentes3D:
+    type: application
+    platform: iOS
+    sources: [Lentes3D]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: cl.lentes3d.app
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_NSCameraUsageDescription: "Usamos la cámara TrueDepth para medir tu cara en 3D y diseñar anteojos a tu medida. Nada sale de tu teléfono."
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        TARGETED_DEVICE_FAMILY: "1"
+        MARKETING_VERSION: "0.1"
+        CURRENT_PROJECT_VERSION: "1"

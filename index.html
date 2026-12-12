@@ -10,7 +10,7 @@
 <style>
 :root{color-scheme:light dark;--bg:light-dark(#ffffff,#0b0b0b);--ink:light-dark(#0b0b0b,#f2f2f2);--mute:light-dark(#4a4a4a,#b5b5b5);--line:light-dark(#e3e3e3,#2a2a2a);--mint:#b8f5d0;--mintInk:light-dark(#0b0b0b,#b8f5d0);--card:light-dark(#f6f6f6,#151515)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
-*{box-sizing:border-box;min-width:0}
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
 h1,h2{font-family:"Space Grotesk",sans-serif;line-height:1.05;margin:0}
 h1{font-size:clamp(28px,4vw,40px)}
@@ -86,6 +86,7 @@ select{font:500 16px Inter,sans-serif;height:44px;border-radius:10px;border:1.5p
 <h2>1b. O usa un escaneo 3D (Face ID)</h2>
 <p class="note" style="margin:0 0 10px">Escanea tu cabeza con una app que use la cámara de Face ID (por ejemplo Heges o Polycam), incluyendo las orejas, y exporta en .obj, .ply o .stl. Luego márcalo aquí: la escala ya viene real, sin regla.</p>
 <div class="btns">
+<button class="btn main" id="faceid" type="button" hidden>Escanear con Face ID</button>
 <label class="btn" for="scanfile">Cargar escaneo 3D</label>
 <input class="file" id="scanfile" type="file" accept=".obj,.ply,.stl,model/stl,model/obj,application/octet-stream">
 <button class="btn" id="undo" type="button" hidden>Deshacer punto</button>
@@ -442,12 +443,47 @@ function analyze(L, c, ctx, tess) {
 const scanRoot = new THREE.Group(); scene.add(scanRoot); scanRoot.visible = false;
 const skin = new THREE.MeshStandardMaterial({ color: 0xc9b2a2, roughness: 0.8, side: THREE.DoubleSide });
 const STEPS = ['Toca el centro de tu pupila derecha (se ve a la izquierda de la pantalla)', 'Toca el centro de tu pupila izquierda', 'Toca el puente de la nariz, entre los ojos', 'Toca donde tu oreja derecha se une a la cabeza, arriba (gira el modelo)', 'Toca donde tu oreja izquierda se une a la cabeza, arriba'];
-let scanMesh = null, picks = [], markers = [];
+let scanMesh = null, scanCloud = null, picks = [], markers = [];
+// --- desde la app iPhone (cámara TrueDepth vía ARKit) ---
+if (window.LENTES_NATIVE && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.lentes) {
+  $('faceid').hidden = false;
+  $('faceid').addEventListener('click', () => window.webkit.messageHandlers.lentes.postMessage('scan'));
+}
+window.loadFaceScan = (d) => {
+  try {
+    const k = d.units === 'mm' ? 1 : 1000;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(d.vertices.map((v) => v * k), 3));
+    geo.setIndex(d.indices); geo.computeVertexNormals();
+    scanRoot.clear(); markers = []; picks = [];
+    scanMesh = new THREE.Mesh(geo, skin); scanRoot.add(scanMesh);
+    scanCloud = null;
+    if (d.cloud && d.cloud.length) {
+      const cg = new THREE.BufferGeometry(); cg.setAttribute('position', new THREE.Float32BufferAttribute(d.cloud.map((v) => v * k), 3));
+      scanCloud = new THREE.Points(cg, new THREE.PointsMaterial({ color: 0x8a6e5c, size: 1.4 })); scanRoot.add(scanCloud);
+    }
+    document.querySelector('.seg button[data-v=scan]').hidden = false; $('undo').hidden = false; setView('scan');
+    // pupilas: centro del ojo de ARKit + 12 mm hacia adelante (córnea)
+    const eye = (a) => new THREE.Vector3(a[0] * k, a[1] * k, a[2] * k + 12);
+    const pR = eye(d.rightEye), pL = eye(d.leftEye), ey = (pR.y + pL.y) / 2;
+    // puente: punto de la línea media de la malla, un poco sobre las pupilas, más adelante
+    const pos = geo.getAttribute('position'); let br = null;
+    for (let i = 0; i < pos.count; i++) { const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i); if (Math.abs(x) < 4 && y > ey && y < ey + 12 && (!br || z > br.z)) br = new THREE.Vector3(x, y, z); }
+    if (!br) br = new THREE.Vector3(0, ey + 6, Math.max(pR.z, pL.z) + 8);
+    addPick(pR, true); addPick(pL, true); addPick(br, true);
+    if (scanCloud) smsg('Escaneo recibido. 4/5: ' + STEPS[3]);
+    else {
+      smsg('Escaneo recibido, pero sin orejas: uso las medidas de orejas que escribiste.');
+      const mz = (pR.z + pL.z) / 2 - 8 - M.ed;
+      addPick(new THREE.Vector3(-M.ew / 2, ey, mz), true); addPick(new THREE.Vector3(M.ew / 2, ey, mz), true);
+    }
+  } catch (err) { console.error(err); smsg('No pude leer el escaneo de la app: ' + (err && err.message ? err.message : err)); }
+};
 const smsg = (t) => { $('scanmsg').textContent = t; };
 $('scanfile').addEventListener('change', async (e) => {
   const f = e.target.files && e.target.files[0]; e.target.value = '';
   if (!f) return;
-  smsg('Cargando escaneo…');
+  smsg('Cargando escaneo…'); scanCloud = null;
   try {
     const ext = f.name.split('.').pop().toLowerCase(), buf = await f.arrayBuffer();
     const base = 'https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/loaders/';
@@ -482,13 +518,14 @@ canvas.addEventListener('pointerup', (e) => {
   if (Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 6) return;
   const r = canvas.getBoundingClientRect(), ray = new THREE.Raycaster();
   ray.setFromCamera(new THREE.Vector2((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1), cam);
-  const hit = ray.intersectObject(scanMesh, false)[0];
+  ray.params.Points.threshold = 2.5;
+  const hit = ray.intersectObjects(scanCloud ? [scanMesh, scanCloud] : [scanMesh], false)[0];
   if (hit) addPick(hit.point);
 });
-function addPick(p) {
+function addPick(p, quiet) {
   const m = new THREE.Mesh(new THREE.SphereGeometry(1.6, 16, 12), new THREE.MeshBasicMaterial({ color: picks.length < 2 ? 0x1f8a5b : picks.length === 2 ? 0x2563eb : 0xd9480f }));
   m.position.copy(p); scanRoot.add(m); markers.push(m); picks.push(p.clone());
-  if (picks.length < 5) smsg(`${picks.length + 1}/5: ${STEPS[picks.length]}`);
+  if (picks.length < 5) { if (!quiet) smsg(`${picks.length + 1}/5: ${STEPS[picks.length]}`); }
   else finishScan();
 }
 window.__pick = (x, y, z) => addPick(new THREE.Vector3(x, y, z));
@@ -514,6 +551,7 @@ function finishScan() {
   const mtx = new THREE.Matrix4().makeTranslation(0, 0, -14).multiply(basis).multiply(new THREE.Matrix4().makeTranslation(-pm.x, -pm.y, -pm.z));
   const g = scanMesh.geometry.clone(); g.applyMatrix4(mtx); g.computeVertexNormals();
   faceGroup.clear(); faceGroup.add(new THREE.Mesh(g, scanMesh.material)); face = true;
+  if (scanCloud) { const cg = scanCloud.geometry.clone(); cg.applyMatrix4(mtx); faceGroup.add(new THREE.Points(cg, scanCloud.material)); }
   if (photoPlane) { scene.remove(photoPlane); photoPlane = null; document.querySelector('.seg button[data-v=photo]').disabled = true; }
   roll = 0;
   showMeasures();
