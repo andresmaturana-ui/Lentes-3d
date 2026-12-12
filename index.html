@@ -731,7 +731,9 @@ function sharpness(ctx, L, W, H) {
 async function startLive() {
   if (live) { // si ya tiene frente y lados, usa lo capturado aunque falte el paso desde arriba
     const got = live; stopLive('Escaneo detenido.');
-    if (got.front && got.A && got.B && got.W && got.lm) useFrames(got.front, got.A, got.B, got.W, got.H, got.lm, got.top);
+    const A = got.A || got.A0, B = got.B || got.B0;
+    if (got.front && A && B && got.W && got.lm) useFrames(got.front, A, B, got.W, got.H, got.lm, got.top);
+    else if (got.front) vmsg('Escaneo detenido: faltó girar más hacia un lado (o tu oreja no cabía en la imagen).');
     return;
   }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { vmsg('Este navegador no da acceso a la cámara. Abre la página en Safari.'); return; }
@@ -748,7 +750,7 @@ async function startLive() {
     const c = document.createElement('canvas'); c.width = W; c.height = H; const ctx = c.getContext('2d', { willReadFrequently: true });
     live = { stream, front: null, A: null, B: null, top: null, seen: 0, ratio0: 0, W, H, lm };
     const noseRatio = (L) => { const ey = (L[33].y + L[263].y) / 2; return (L[1].y - ey) / (L[152].y - ey); };
-    const deg = (y) => Math.round(Math.abs(y) * 180 / Math.PI), GOAL = 0.85; // ~50°: a menos giro la oreja no se ve
+    const deg = (y) => Math.round(Math.abs(y) * 180 / Math.PI), GOAL = 0.75; // ~43°: a menos giro la oreja no se ve
     const tick = () => {
       if (!live) return;
       ctx.drawImage(v, 0, 0, W, H);
@@ -765,8 +767,9 @@ async function startLive() {
           live.downN = down ? live.downN + 1 : 0; // tiene que mantenerse inclinada varios cuadros seguidos, no un salto
           if (down && live.downN >= 4 && pitch > (live.top ? live.top.pitch : 0.42)) live.top = fr();
           const p = Math.round(pitch * 180 / Math.PI);
-          if (live.top && live.top.pitch > 0.62 && live.downN >= 10) { const got = live; stopLive(); useFrames(got.front, got.A, got.B, W, H, lm, got.top); return; }
-          vmsg(`Último paso, sigue grabando: inclina la cabeza hacia abajo despacio (o sube el teléfono sobre tu frente), mirando de frente y quédate ahí… ${down ? p : 0}° de 35°`);
+          const late = now - live.sidesAt > 14000; // si no logra el paso de arriba en 12 s, termina igual con lo que tiene
+          if ((live.top && live.top.pitch > 0.5 && live.downN >= 5) || late) { const got = live; stopLive(late && !got.top ? 'Listo (sin la vista desde arriba).' : ''); useFrames(got.front, got.A, got.B, W, H, lm, got.top); return; }
+          vmsg(`Último paso, sigue grabando: inclina la cabeza hacia abajo despacio (o sube el teléfono sobre tu frente), mirando de frente y quédate ahí… ${down ? p : 0}° de 29° · termina solo en ${Math.max(0, Math.ceil((14000 - (now - live.sidesAt)) / 1000))} s`);
           setTimeout(tick, 60); return;
         }
         if (Math.abs(yaw) < 0.12 && pitch < 0.15) { // frente: la más nítida (no movida) y derecha
@@ -775,7 +778,9 @@ async function startLive() {
         }
         // la oreja tiene que quedar dentro de la imagen: se estima detrás del contorno visible de la cara
         const nx = L[1].x, ex = Math.abs(L[234].x - nx) > Math.abs(L[454].x - nx) ? L[234].x : L[454].x, fh = Math.abs(L[10].y - L[152].y) * H / W;
-        const earX = ex + Math.sign(ex - nx) * 0.3 * fh, earIn = earX > 0.03 && earX < 0.97;
+        const earX = ex + Math.sign(ex - nx) * 0.15 * fh, earIn = earX > 0.03 && earX < 0.97;
+        if (live.front && yaw < -0.45 && (!live.A0 || yaw < live.A0.yaw)) live.A0 = fr(); // respaldo aunque la oreja no quepa
+        if (live.front && yaw > 0.45 && (!live.B0 || yaw > live.B0.yaw)) live.B0 = fr();
         if (live.front && earIn && yaw < 0 && (!live.A || yaw < live.A.yaw)) live.A = fr();
         if (live.front && earIn && yaw > 0 && (!live.B || yaw > live.B.yaw)) live.B = fr();
         const a = live.A ? deg(live.A.yaw) : 0, b = live.B ? deg(live.B.yaw) : 0, G = deg(GOAL);
@@ -784,7 +789,8 @@ async function startLive() {
         else if (a < G && b < G) vmsg(`✓ Frente. Ahora gira despacio la cabeza (o mueve el brazo) hacia un lado, hasta que se vea tu oreja… ${Math.max(a, b)}° de ${G}°`);
         else if (a < G || b < G) vmsg(`✓ Un lado (${Math.max(a, b)}°). Ahora hacia el otro lado… ${Math.min(a, b)}° de ${G}°`);
         if (live.front && live.A && live.B && -live.A.yaw > GOAL && live.B.yaw > GOAL) vmsg('✓ Frente y lados. Último: inclina la cabeza hacia abajo, mirando de frente…');
-      } else if (++live.seen % 10 === 0) vmsg('No veo tu cara: acércate y busca más luz.');
+      } else if (live.sidesAt && performance.now() - live.sidesAt > 14000) { const got = live; stopLive(got.top ? '' : 'Listo (sin la vista desde arriba).'); useFrames(got.front, got.A, got.B, W, H, lm, got.top); return; }
+      else if (++live.seen % 10 === 0) vmsg(live.sidesAt ? 'No veo tu cara: no inclines tanto, sigue mirando hacia la cámara.' : 'No veo tu cara: acércate y busca más luz.');
       setTimeout(tick, 60);
     };
     tick();
