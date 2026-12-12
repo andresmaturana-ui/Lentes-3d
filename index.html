@@ -83,6 +83,22 @@ select{font:500 16px Inter,sans-serif;height:44px;border-radius:10px;border:1.5p
 </section>
 
 <section>
+<h2>1a. O graba un video girando la cabeza (solo)</h2>
+<p class="note" style="margin:0 0 10px">Dos formas, ambas sirven: <b>brazo estirado</b> con el teléfono a la altura de los ojos, moviéndolo en arco de un lado a otro mientras tu cabeza mira al frente; o <b>teléfono quieto</b> y tú girando la cabeza. Graba 6 a 10 segundos, empieza de frente y llega hasta casi ver tu perfil en cada lado. Pelo detrás de las orejas y la cara siempre dentro del cuadro.</p>
+<div class="btns">
+<label class="btn main" for="vidcam">Grabar video</label>
+<input class="file" id="vidcam" type="file" accept="video/*" capture="user">
+<label class="btn" for="vidpick">Elegir video</label>
+<input class="file" id="vidpick" type="file" accept="video/*">
+</div>
+<p id="vidmsg" role="status" style="font-size:15px;font-weight:600;margin:10px 0 0;min-height:1.4em"></p>
+<div id="sides" hidden style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:8px">
+<figure style="margin:0"><canvas id="sideA" style="width:100%;border-radius:10px;touch-action:manipulation" aria-label="Foto de un lado: toca la oreja"></canvas><figcaption class="note" id="capA">Lado 1: toca donde la oreja se une a la cabeza, arriba</figcaption></figure>
+<figure style="margin:0"><canvas id="sideB" style="width:100%;border-radius:10px;touch-action:manipulation" aria-label="Foto del otro lado: toca la oreja"></canvas><figcaption class="note" id="capB">Lado 2: toca donde la oreja se une a la cabeza, arriba</figcaption></figure>
+</div>
+</section>
+
+<section>
 <h2>1b. O usa un escaneo 3D (Face ID)</h2>
 <p class="note" style="margin:0 0 10px">Escanea tu cabeza con una app como Heges o Polycam, incluyendo las orejas, y exporta en .obj, .ply, .stl o .glb. Luego márcalo aquí. Si la escala sale mal, se corrige con tu distancia pupilar.</p>
 <div class="btns">
@@ -379,7 +395,7 @@ async function getLandmarker() {
   setStatus('Cargando el detector facial (≈ 13 MB la primera vez; necesita internet)…');
   const { FaceLandmarker, FilesetResolver } = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/vision_bundle.mjs');
   const fs = await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/wasm');
-  landmarker = await FaceLandmarker.createFromOptions(fs, { baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task', delegate: 'CPU' }, runningMode: 'IMAGE', numFaces: 1 });
+  landmarker = await FaceLandmarker.createFromOptions(fs, { outputFacialTransformationMatrixes: true, baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task', delegate: 'CPU' }, runningMode: 'IMAGE', numFaces: 1 });
   landmarker.TESS = FaceLandmarker.FACE_LANDMARKS_TESSELATION;
   return landmarker;
 }
@@ -444,6 +460,77 @@ function analyze(L, c, ctx, tess) {
   const pb = document.querySelector('.seg button[data-v=photo]'); pb.disabled = false;
   setStatus(`Listo: escala ${ppm.toFixed(1)} px/mm a partir del iris.`);
   fromMeasures(); fitOrtho(); setView('worn');
+}
+
+// ---------- video: cuadros de frente y de lado ----------
+const vmsg = (t) => { $('vidmsg').textContent = t; };
+let sideData = [null, null];
+async function onVideo(e) {
+  const f = e.target.files && e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  const url = URL.createObjectURL(f);
+  try {
+    const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.setAttribute('playsinline', ''); v.preload = 'auto'; v.src = url;
+    await new Promise((ok, bad) => { v.onloadeddata = ok; v.onerror = () => bad(new Error('no pude abrir el video')); });
+    try { await v.play(); v.pause(); } catch {}
+    const lm = await getLandmarker();
+    const dur = v.duration || 6, N = Math.min(60, Math.max(12, Math.round(dur * 6)));
+    const sc = Math.min(1, 720 / Math.max(v.videoWidth, v.videoHeight));
+    const W = Math.round(v.videoWidth * sc), H = Math.round(v.videoHeight * sc);
+    const c = document.createElement('canvas'); c.width = W; c.height = H; const ctx = c.getContext('2d');
+    const frames = [];
+    for (let i = 0; i < N; i++) {
+      vmsg(`Analizando el video… ${Math.round(i / N * 100)}%`);
+      await new Promise((ok) => { v.onseeked = ok; v.currentTime = dur * (i + 0.5) / N; setTimeout(ok, 1500); });
+      ctx.drawImage(v, 0, 0, W, H);
+      const r = lm.detect(c);
+      if (!r.faceLandmarks || !r.faceLandmarks.length) continue;
+      const m = r.facialTransformationMatrixes && r.facialTransformationMatrixes[0] ? r.facialTransformationMatrixes[0].data : null;
+      const L = r.faceLandmarks[0];
+      const yaw = m ? Math.atan2(m[8], m[10]) : Math.atan2(L[454].z - L[234].z, L[454].x - L[234].x) * -1;
+      frames.push({ yaw, L, img: ctx.getImageData(0, 0, W, H) });
+    }
+    if (frames.length < 3) { vmsg('No encontré tu cara en el video. Prueba con más luz y la cara más cerca.'); return; }
+    frames.sort((a, b) => a.yaw - b.yaw);
+    const front = frames.reduce((a, b) => (Math.abs(b.yaw) < Math.abs(a.yaw) ? b : a));
+    const A = frames[0], B = frames[frames.length - 1];
+    // foto de frente → medidas de siempre
+    const pc = $('photo'); pc.width = W; pc.height = H; const pctx = pc.getContext('2d'); pctx.putImageData(front.img, 0, 0); pc.style.display = 'block';
+    analyze(front.L, pc, pctx, lm.TESS);
+    const deg = (y) => Math.round(Math.abs(y) * 180 / Math.PI);
+    if (Math.abs(A.yaw) < 0.45 || Math.abs(B.yaw) < 0.45) { vmsg(`Giraste poco (${deg(A.yaw)}° y ${deg(B.yaw)}°). Graba de nuevo girando más, hasta casi ver tu perfil. Por ahora uso la foto de frente.`); return; }
+    sideData = [A, B].map((fr, k) => {
+      const cv = $(k ? 'sideB' : 'sideA'); cv.width = W; cv.height = H; cv.getContext('2d').putImageData(fr.img, 0, 0);
+      return { ...fr, ear: null, W, H };
+    });
+    $('capA').textContent = `Lado 1 (${deg(A.yaw)}°): toca donde la oreja se une a la cabeza, arriba`;
+    $('capB').textContent = `Lado 2 (${deg(B.yaw)}°): toca donde la oreja se une a la cabeza, arriba`;
+    $('sides').hidden = false;
+    vmsg('Listo. Toca la oreja en las dos fotos de lado.');
+  } catch (err) { console.error(err); vmsg('No pude procesar el video: ' + (err && err.message ? err.message : err)); }
+  finally { URL.revokeObjectURL(url); }
+}
+$('vidcam').addEventListener('change', onVideo); $('vidpick').addEventListener('change', onVideo);
+for (const [k, id] of [[0, 'sideA'], [1, 'sideB']]) $(id).addEventListener('click', (e) => {
+  const d = sideData[k]; if (!d) return;
+  const cv = $(id), r = cv.getBoundingClientRect(), x = (e.clientX - r.left) * cv.width / r.width, y = (e.clientY - r.top) * cv.height / r.height;
+  d.ear = [x, y];
+  const ctx = cv.getContext('2d'); ctx.putImageData(d.img, 0, 0);
+  ctx.fillStyle = '#d9480f'; ctx.beginPath(); ctx.arc(x, y, Math.max(5, cv.width / 90), 0, 7); ctx.fill();
+  earsFromVideo();
+});
+function earsFromVideo() {
+  if (!sideData[0] || !sideData[0].ear || !sideData[1].ear) { vmsg('Falta tocar la oreja en la otra foto.'); return; }
+  const eds = sideData.map((d) => {
+    const P = (i) => [d.L[i].x * d.W, d.L[i].y * d.H];
+    const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+    const ppm = Math.max(dist(P(470), P(472)), dist(P(475), P(477))) / 11.7; // diámetro vertical del iris: no cambia con el giro
+    const corner = dist(P(33), d.ear) < dist(P(263), d.ear) ? P(33) : P(263);
+    return dist(corner, d.ear) / ppm / Math.max(Math.sin(Math.abs(d.yaw)), 0.5);
+  });
+  M.ed = clamp((eds[0] + eds[1]) / 2, 70, 130); earTyped = true;
+  showMeasures(); fromMeasures();
+  vmsg(`Ojo a oreja: ${eds[0].toFixed(0)} y ${eds[1].toFixed(0)} mm (uso ${M.ed.toFixed(0)}). Varillas ajustadas. El ancho entre orejas sale de la foto de frente; corrígelo si lo mediste.`);
 }
 
 // ---------- 3D scan import + point picking ----------
