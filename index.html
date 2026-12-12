@@ -123,11 +123,13 @@ select{font:500 16px Inter,sans-serif;height:44px;border-radius:10px;border:1.5p
 <label>Curvatura sugerida (°)<input id="m-wr" type="number" step="1" inputmode="decimal" value="6" readonly></label>
 <label>Ancho entre orejas (mm)<input id="m-ew" type="number" step="1" inputmode="decimal" value="150"></label>
 <label>Ojo a oreja (mm)<input id="m-ed" type="number" step="1" inputmode="decimal" value="100"></label>
+<label>Nariz a oreja (mm)<input id="m-ne" type="number" step="1" inputmode="decimal" value="104"></label>
 <label>Cámara a la cara (cm)<input id="m-cd" type="number" step="1" inputmode="decimal" value="50"></label>
 </div>
 <details class="note" style="margin-top:8px"><summary style="cursor:pointer;font-weight:600;color:var(--ink)">Cómo medir las orejas (con regla o huincha)</summary>
 <p style="margin:6px 0 0"><b>Ancho entre orejas:</b> de frente a un espejo, mide la distancia entre los puntos donde cada oreja se une a la cabeza, justo arriba, donde apoya la varilla. Es más fácil con una regla apoyada en dos libros a los lados de la cabeza.</p>
 <p style="margin:6px 0 0"><b>Ojo a oreja:</b> de lado, mide en línea recta desde la esquina exterior del ojo hasta ese mismo punto de unión de la oreja. Suele estar entre 90 y 110 mm.</p>
+<p style="margin:6px 0 0"><b>Nariz a oreja:</b> de lado, desde el puente de la nariz (donde apoya el anteojo) en línea recta hasta la unión de la oreja. Suele estar entre 95 y 115 mm. Define el largo recto de la varilla.</p>
 <p style="margin:6px 0 0">Con esto la app calcula dónde se dobla la varilla y cuánto se abre para no apretar.</p></details>
 <p class="note">"Cámara a la cara" corrige la perspectiva: lo que está más atrás que los ojos (sienes, orejas) se ve más chico en la foto. Con el brazo estirado suele ser 50–60 cm; mídelo una vez del hombro a la mano.</p>
 <p class="note" id="mnote">Valores de ejemplo. La escala sale del iris (≈ 11,7 mm), así que con una sola foto el error es de unos 2–3 mm. Puedes corregir cualquier número.</p>
@@ -186,14 +188,14 @@ const SH = { redonda: 2.2, rectangular: 6, aviador: 2.6, cateye: 3.2, camilo: 3.
 // Plantillas: estilo fijo; ancho y puente se siguen ajustando a tu cara
 const TPL = { camilo: { ratio: 0.66, T: 4.5, D: 5.5, wrap: 16, th: 10, splay: 3 } };
 const isCam = () => P.shape === 'camilo';
-const M = { dp: 63, tw: 136, fw: 142, br: 18, cv: 28, ew: 150, ed: 100, cd: 50 };
+const M = { dp: 63, tw: 136, fw: 142, br: 18, cv: 28, ew: 150, ed: 100, ne: 104, cd: 50 };
 let persp = null; // anchos crudos de la foto y su profundidad, para recalcular la perspectiva
 let earTyped = false, face = null, view = 'worn', colorIdx = 0;
 const COLORS = [['Negro', '#1b1b1b'], ['Carey', '#7a4a24'], ['Cristal', '#8fc6dc'], ['Menta', '#3fbf83']];
 const SL = [
   ['W', 'Ancho de lente', 40, 62, 0.5, 'mm'], ['H', 'Alto de lente', 26, 52, 0.5, 'mm'], ['B', 'Puente', 13, 24, 0.5, 'mm'],
   ['T', 'Grosor del aro', 2, 6, 0.25, 'mm'], ['D', 'Espesor del frente', 3, 6, 0.25, 'mm'], ['n', 'Esquinas (suave → marcada)', 2, 8, 0.1, ''],
-  ['wrap', 'Curvatura vista de arriba', 0, 22, 0.5, '°'], ['th', 'Alto de varilla', 4, 14, 0.5, 'mm'], ['splay', 'Apertura de varillas', 0, 15, 0.5, '°'], ['L', 'Largo de varilla', 120, 160, 1, 'mm']
+  ['wrap', 'Curvatura vista de arriba', 0, 22, 0.5, '°'], ['th', 'Alto de varilla', 4, 14, 0.5, 'mm'], ['splay', 'Apertura de varillas', 0, 15, 0.5, '°'], ['L', 'Largo de varilla', 120, 165, 1, 'mm']
 ];
 
 // ---------- sliders ----------
@@ -389,14 +391,14 @@ function fromMeasures() {
   P.H = clamp(Math.round(P.W * (tp ? tp.ratio : 0.8)), 26, 52);
   P.wrap = tp ? tp.wrap : clamp(Math.round(M.cv / 4), 0, 12);
   // varilla: recta hasta la oreja (ojo→oreja + 12 mm de separación lente-ojo − 2 mm de bisagra), luego 36 mm de curva
-  P.L = clamp(Math.round(M.ed + 10 + 36), 120, 160);
+  P.L = clamp(Math.round(M.ne + 36), 120, 165); // recta: del puente nasal a la oreja; luego la curva
   const front = P.B + 2 * P.W + 2 * P.T + 10;
   P.splay = clamp(+(Math.atan(Math.max(0, (M.ew - 4 - front) / 2) / (M.ed + 10)) * 180 / Math.PI).toFixed(1), 0, 15);
   $('m-wr').value = P.wrap;
   syncSliders(); rebuild(); buildHead();
 }
-function showMeasures() { $('m-dp').value = M.dp.toFixed(1); $('m-tw').value = M.tw.toFixed(1); $('m-fw').value = M.fw.toFixed(1); $('m-br').value = M.br.toFixed(1); $('m-cv').value = Math.round(M.cv); $('m-ew').value = Math.round(M.ew); $('m-ed').value = Math.round(M.ed); }
-for (const id of ['m-ew', 'm-ed']) $(id).addEventListener('input', () => { earTyped = true; });
+function showMeasures() { $('m-dp').value = M.dp.toFixed(1); $('m-tw').value = M.tw.toFixed(1); $('m-fw').value = M.fw.toFixed(1); $('m-br').value = M.br.toFixed(1); $('m-cv').value = Math.round(M.cv); $('m-ew').value = Math.round(M.ew); $('m-ed').value = Math.round(M.ed); $('m-ne').value = Math.round(M.ne); }
+for (const id of ['m-ew', 'm-ed', 'm-ne']) $(id).addEventListener('input', () => { earTyped = true; });
 $('apply').addEventListener('click', () => {
   const cd = parseFloat($('m-cd').value);
   if (isFinite(cd) && cd !== M.cd) { M.cd = cd; if (persp) { applyPersp(); if (!earTyped) M.ew = M.fw + 8; $('m-tw').value = M.tw.toFixed(1); $('m-fw').value = M.fw.toFixed(1); $('m-ew').value = Math.round(M.ew); } }
@@ -407,11 +409,11 @@ $('apply').addEventListener('click', () => {
     picks = picks.map((p) => p.multiplyScalar(f)); markers.forEach((m) => m.position.multiplyScalar(f));
     finishScan(); return;
   }
-  for (const [k, id] of [['dp', 'm-dp'], ['tw', 'm-tw'], ['fw', 'm-fw'], ['br', 'm-br'], ['cv', 'm-cv'], ['ew', 'm-ew'], ['ed', 'm-ed']]) { const v = parseFloat($(id).value); if (isFinite(v)) M[k] = v; }
+  for (const [k, id] of [['dp', 'm-dp'], ['tw', 'm-tw'], ['fw', 'm-fw'], ['br', 'm-br'], ['cv', 'm-cv'], ['ew', 'm-ew'], ['ed', 'm-ed'], ['ne', 'm-ne']]) { const v = parseFloat($(id).value); if (isFinite(v)) M[k] = v; }
   fromMeasures();
 });
 $('sample').addEventListener('click', () => {
-  Object.assign(M, { dp: 63, tw: 136, fw: 142, br: 18, cv: 28, ew: 150, ed: 100 }); face = null; faceGroup.clear(); faceKind = '';
+  Object.assign(M, { dp: 63, tw: 136, fw: 142, br: 18, cv: 28, ew: 150, ed: 100, ne: 104 }); face = null; faceGroup.clear(); faceKind = '';
   if (photoPlane) { scene.remove(photoPlane); photoPlane = null; } roll = 0; document.querySelector('.seg button[data-v=photo]').disabled = true; if (view === 'photo') setView('worn'); $('photo').style.display = 'none';
   showMeasures(); $('mnote').textContent = 'Valores de ejemplo. Toma una foto para usar los tuyos.'; setStatus('Usando medidas de ejemplo.'); fromMeasures();
 });
@@ -629,16 +631,20 @@ for (const [k, id] of [[0, 'sideA'], [1, 'sideB']]) $(id).addEventListener('clic
 });
 function earsFromVideo() {
   if (!sideData[0] || !sideData[0].ear || !sideData[1].ear) { vmsg('Falta tocar la oreja en la otra foto.'); return; }
-  const eds = sideData.map((d) => {
+  // en una foto girada θ, la distancia horizontal vista = adelante·sen θ + lateral·cos θ → despejamos "adelante"
+  const res = sideData.map((d) => {
     const P = (i) => [d.L[i].x * d.W, d.L[i].y * d.H];
     const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
     const ppm = Math.max(dist(P(470), P(472)), dist(P(475), P(477))) / 11.7; // diámetro vertical del iris: no cambia con el giro
+    const th = Math.abs(d.yaw), sn = Math.max(Math.sin(th), 0.5), cs = Math.cos(th);
     const corner = dist(P(33), d.ear) < dist(P(263), d.ear) ? P(33) : P(263);
-    return dist(corner, d.ear) / ppm / Math.max(Math.sin(Math.abs(d.yaw)), 0.5);
+    const fwd = (pt, lat) => (Math.abs(pt[0] - d.ear[0]) / ppm - lat * cs) / sn;
+    return { ed: fwd(corner, Math.max(10, M.ew / 2 - (M.dp / 2 + 14))), ne: fwd(P(168), M.ew / 2) };
   });
-  M.ed = clamp((eds[0] + eds[1]) / 2, 70, 130); earTyped = true;
+  const eds = res.map((r) => r.ed);
+  M.ed = clamp((res[0].ed + res[1].ed) / 2, 60, 130); M.ne = clamp((res[0].ne + res[1].ne) / 2, 75, 140); earTyped = true;
   showMeasures(); fromMeasures();
-  vmsg(`Ojo a oreja: ${eds[0].toFixed(0)} y ${eds[1].toFixed(0)} mm (uso ${M.ed.toFixed(0)}). Varillas ajustadas. El ancho entre orejas sale de la foto de frente; corrígelo si lo mediste.`);
+  vmsg(`Nariz a oreja: ${res[0].ne.toFixed(0)} y ${res[1].ne.toFixed(0)} mm (uso ${M.ne.toFixed(0)}); ojo a oreja ${M.ed.toFixed(0)} mm. Varillas ajustadas. El ancho entre orejas sale de la foto de frente; corrígelo si lo mediste.`);
 }
 
 // ---------- 3D scan import + point picking ----------
@@ -753,7 +759,8 @@ function finishScan() {
   const Y = new THREE.Vector3().crossVectors(F, X).normalize();
   M.dp = pR.distanceTo(pL); scanDp = M.dp;
   M.ew = eR.distanceTo(eL);
-  M.ed = Math.max(70, pm.clone().sub(em).dot(F) - 8);
+  M.ed = Math.max(60, pm.clone().sub(em).dot(F) - 8);
+  M.ne = Math.max(70, br.clone().sub(em).dot(F));
   M.fw = M.ew - 6; M.tw = Math.min(M.tw, M.ew - 10);
   earTyped = true;
   // alinear el escaneo con la montura: pupilas en el origen, mirando a +z, ojos 14 mm detrás del frente
@@ -767,7 +774,7 @@ function finishScan() {
   showMeasures();
   $('mnote').textContent = 'Medidas de tu escaneo 3D. El ancho de sienes y el puente no salen de los 5 puntos: revísalos y pulsa Recalcular si hace falta.';
   if (M.dp < 52 || M.dp > 78) { smsg(`La escala del escaneo parece incorrecta (distancia pupilar ${M.dp.toFixed(1)} mm). Escribe tu distancia pupilar real en las medidas y toca Recalcular: reescalo todo el escaneo.`); fromMeasures(); setView('worn'); return; }
-  smsg(`Listo: distancia pupilar ${M.dp.toFixed(1)} mm, entre orejas ${M.ew.toFixed(0)} mm, ojo a oreja ${M.ed.toFixed(0)} mm. Mira la montura sobre tu escaneo en la vista 3D.`);
+  smsg(`Listo: distancia pupilar ${M.dp.toFixed(1)} mm, entre orejas ${M.ew.toFixed(0)} mm, nariz a oreja ${M.ne.toFixed(0)} mm. Mira la montura sobre tu escaneo en la vista 3D.`);
   fromMeasures(); setView('worn');
 }
 
