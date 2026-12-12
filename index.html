@@ -84,11 +84,11 @@ select{font:500 16px Inter,sans-serif;height:44px;border-radius:10px;border:1.5p
 
 <section>
 <h2>1b. O usa un escaneo 3D (Face ID)</h2>
-<p class="note" style="margin:0 0 10px">Escanea tu cabeza con una app que use la cámara de Face ID (por ejemplo Heges o Polycam), incluyendo las orejas, y exporta en .obj, .ply o .stl. Luego márcalo aquí: la escala ya viene real, sin regla.</p>
+<p class="note" style="margin:0 0 10px">Escanea tu cabeza con una app como Heges o Polycam, incluyendo las orejas, y exporta en .obj, .ply, .stl o .glb. Luego márcalo aquí. Si la escala sale mal, se corrige con tu distancia pupilar.</p>
 <div class="btns">
 <button class="btn main" id="faceid" type="button" hidden>Escanear con Face ID</button>
 <label class="btn" for="scanfile">Cargar escaneo 3D</label>
-<input class="file" id="scanfile" type="file" accept=".obj,.ply,.stl,model/stl,model/obj,application/octet-stream">
+<input class="file" id="scanfile" type="file" accept=".obj,.ply,.stl,.glb,model/stl,model/obj,model/gltf-binary,application/octet-stream">
 <button class="btn" id="undo" type="button" hidden>Deshacer punto</button>
 </div>
 <p id="scanmsg" role="status" style="font-size:15px;font-weight:600;margin:10px 0 0;min-height:1.4em"></p>
@@ -355,6 +355,13 @@ function fromMeasures() {
 function showMeasures() { $('m-dp').value = M.dp.toFixed(1); $('m-tw').value = M.tw.toFixed(1); $('m-fw').value = M.fw.toFixed(1); $('m-br').value = M.br.toFixed(1); $('m-cv').value = Math.round(M.cv); $('m-ew').value = Math.round(M.ew); $('m-ed').value = Math.round(M.ed); }
 for (const id of ['m-ew', 'm-ed']) $(id).addEventListener('input', () => { earTyped = true; });
 $('apply').addEventListener('click', () => {
+  const nd = parseFloat($('m-dp').value);
+  if (picks.length === 5 && scanDp && isFinite(nd) && Math.abs(nd / scanDp - 1) > 0.03) { // reescalar el escaneo con la DP real
+    const f = nd / scanDp;
+    scanMesh.geometry.scale(f, f, f); if (scanCloud) scanCloud.geometry.scale(f, f, f);
+    picks = picks.map((p) => p.multiplyScalar(f)); markers.forEach((m) => m.position.multiplyScalar(f));
+    finishScan(); return;
+  }
   for (const [k, id] of [['dp', 'm-dp'], ['tw', 'm-tw'], ['fw', 'm-fw'], ['br', 'm-br'], ['cv', 'm-cv'], ['ew', 'm-ew'], ['ed', 'm-ed']]) { const v = parseFloat($(id).value); if (isFinite(v)) M[k] = v; }
   fromMeasures();
 });
@@ -443,7 +450,7 @@ function analyze(L, c, ctx, tess) {
 const scanRoot = new THREE.Group(); scene.add(scanRoot); scanRoot.visible = false;
 const skin = new THREE.MeshStandardMaterial({ color: 0xc9b2a2, roughness: 0.8, side: THREE.DoubleSide });
 const STEPS = ['Toca el centro de tu pupila derecha (se ve a la izquierda de la pantalla)', 'Toca el centro de tu pupila izquierda', 'Toca el puente de la nariz, entre los ojos', 'Toca donde tu oreja derecha se une a la cabeza, arriba (gira el modelo)', 'Toca donde tu oreja izquierda se une a la cabeza, arriba'];
-let scanMesh = null, scanCloud = null, picks = [], markers = [];
+let scanMesh = null, scanCloud = null, picks = [], markers = [], scanDp = 0;
 // --- desde la app iPhone (cámara TrueDepth vía ARKit) ---
 if (window.LENTES_NATIVE && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.lentes) {
   $('faceid').hidden = false;
@@ -496,7 +503,15 @@ $('scanfile').addEventListener('change', async (e) => {
       if (!gs.length) throw new Error('el OBJ no tiene mallas');
       const { mergeGeometries } = await import('https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/utils/BufferGeometryUtils.js');
       geo = gs.length > 1 ? mergeGeometries(gs) : gs[0];
-    } else throw new Error('usa un archivo .obj, .ply o .stl');
+    } else if (ext === 'glb') {
+      const { GLTFLoader } = await import(base + 'GLTFLoader.js');
+      const gl = await new Promise((ok, bad) => new GLTFLoader().parse(buf, '', ok, bad));
+      gl.scene.updateMatrixWorld(true); const gs = [];
+      gl.scene.traverse((o) => { if (o.isMesh) { let g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone(); const n = new THREE.BufferGeometry(); n.setAttribute('position', g.getAttribute('position').clone()); n.applyMatrix4(o.matrixWorld); gs.push(n); } });
+      if (!gs.length) throw new Error('el GLB no tiene mallas');
+      const { mergeGeometries } = await import('https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/utils/BufferGeometryUtils.js');
+      geo = gs.length > 1 ? mergeGeometries(gs) : gs[0];
+    } else throw new Error('usa un archivo .obj, .ply, .stl o .glb');
     geo.computeBoundingBox();
     const size = geo.boundingBox.getSize(new THREE.Vector3()), mx = Math.max(size.x, size.y, size.z);
     const k = mx < 2 ? 1000 : mx < 60 ? 10 : 1; // metros, centímetros o milímetros
@@ -541,7 +556,7 @@ function finishScan() {
   const X = pL.clone().sub(pR).normalize();
   const F = br.clone().sub(em); F.sub(X.clone().multiplyScalar(F.dot(X))).normalize();
   const Y = new THREE.Vector3().crossVectors(F, X).normalize();
-  M.dp = pR.distanceTo(pL);
+  M.dp = pR.distanceTo(pL); scanDp = M.dp;
   M.ew = eR.distanceTo(eL);
   M.ed = Math.max(70, pm.clone().sub(em).dot(F) - 8);
   M.fw = M.ew - 6; M.tw = Math.min(M.tw, M.ew - 10);
@@ -556,6 +571,7 @@ function finishScan() {
   roll = 0;
   showMeasures();
   $('mnote').textContent = 'Medidas de tu escaneo 3D. El ancho de sienes y el puente no salen de los 5 puntos: revísalos y pulsa Recalcular si hace falta.';
+  if (M.dp < 52 || M.dp > 78) { smsg(`La escala del escaneo parece incorrecta (distancia pupilar ${M.dp.toFixed(1)} mm). Escribe tu distancia pupilar real en las medidas y toca Recalcular: reescalo todo el escaneo.`); fromMeasures(); setView('worn'); return; }
   smsg(`Listo: distancia pupilar ${M.dp.toFixed(1)} mm, entre orejas ${M.ew.toFixed(0)} mm, ojo a oreja ${M.ed.toFixed(0)} mm. Mira la montura sobre tu escaneo en la vista 3D.`);
   fromMeasures(); setView('worn');
 }
