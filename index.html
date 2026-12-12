@@ -299,8 +299,10 @@ const ortho = new THREE.OrthographicCamera(-80, 80, 60, -60, 1, 2000); ortho.pos
 let photoPlane = null, roll = 0;
 // cabeza completa aproximada (para foto/cámara): elipsoide a tu medida + orejas
 const headGroup = new THREE.Group(); scene.add(headGroup);
-const headMat = new THREE.MeshStandardMaterial({ color: 0xd8cec6, roughness: 0.9 });
-const earMat = new THREE.MeshStandardMaterial({ color: 0xcdb9ab, roughness: 0.85 });
+// cabeza y orejas como malla, igual que la cara: relleno claro semitransparente (tapa las líneas de atrás) + líneas verdes
+const headMat = new THREE.MeshStandardMaterial({ color: 0xf2f7f3, roughness: 1, transparent: true, opacity: 0.55, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
+const headLine = new THREE.LineBasicMaterial({ color: 0x2b5c45, transparent: true, opacity: 0.32 });
+const meshOf = (g, wire) => { const o = new THREE.Group(); o.add(new THREE.Mesh(g, headMat)); o.add(new THREE.LineSegments(wire ? new THREE.WireframeGeometry(g) : new THREE.EdgesGeometry(g, 22), headLine)); return o; };
 // contorno de oreja (mm). Origen: unión de arriba (donde apoya la varilla); u = hacia atrás, v = hacia arriba
 const EAR_OUT = [[0,0],[2,6],[8,11],[16,13],[24,11],[30,5],[33,-5],[33,-18],[30,-30],[25,-40],[20,-48],[16,-56],[11,-62],[5,-64],[0,-61],[-2,-54],[0,-47],[3,-42],[2,-30],[-1,-22],[0,-12],[-1,-5]];
 const EAR_IN = [[6,-4],[14,2],[22,1],[27,-6],[28,-18],[24,-30],[18,-38],[11,-42],[6,-38],[5,-26],[4,-14]];
@@ -322,7 +324,7 @@ function earGeo() {
 function skullGeo(rx, up, down, rzF, rzB) {
   // esfera deformada con transiciones suaves: frente, cara aplanada (ahí va tu malla), nuca y base hacia el cuello
   const ss = (t) => { t = Math.min(1, Math.max(0, t)); return t * t * (3 - 2 * t); };
-  const g = new THREE.SphereGeometry(1, 72, 52), p = g.getAttribute('position'), v = new THREE.Vector3();
+  const g = new THREE.SphereGeometry(1, 56, 40), p = g.getAttribute('position'), v = new THREE.Vector3();
   for (let i = 0; i < p.count; i++) {
     v.fromBufferAttribute(p, i);
     const { x, y, z } = v, low = ss((-y - 0.3) / 0.6);
@@ -343,14 +345,14 @@ function buildHead() {
   // oreja: a "nariz a oreja" detrás del puente; cráneo: detrás de la cara, sin taparla
   const earZ = -6 - M.ne, earX = M.ew / 2, earY = -2;
   const cz = earZ + 10, rzF = (-10 - cz) / 0.82, rzB = cz - (earZ - 95), cy = 8;
-  const head = new THREE.Mesh(skullGeo(earX + 1, 118, 120, rzF, rzB), headMat);
+  const head = meshOf(skullGeo(earX + 1, 118, 120, rzF, rzB), true);
   head.position.set(0, cy, cz);
   headGroup.add(head);
-  const neck = new THREE.Mesh(new THREE.CylinderGeometry(44, 50, 120, 40, 1, true), headMat);
+  const neck = meshOf(new THREE.CylinderGeometry(44, 50, 120, 40, 6, true), true);
   neck.scale.set(1, 1, 0.92); neck.position.set(0, -105, cz - 12); headGroup.add(neck);
   for (const sx of [-1, 1]) { // oreja anatómica: la unión de arriba queda en el punto medido
     const eg = new THREE.Group();
-    for (const g of earGeo()) eg.add(new THREE.Mesh(g, earMat));
+    for (const g of earGeo()) eg.add(meshOf(g, false));
     // plano de la oreja: u hacia atrás (-z), v arriba (y), espesor hacia afuera (±x); separada ~20° de la cabeza
     eg.rotation.y = sx > 0 ? Math.PI / 2 - 0.35 : -Math.PI / 2 - 0.35;
     eg.position.set(sx * (earX - 2), earY, earZ);
@@ -472,6 +474,56 @@ async function getLandmarker() {
   landmarker = await FaceLandmarker.createFromOptions(fs, { outputFacialTransformationMatrixes: true, baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task', delegate: 'CPU' }, runningMode: 'IMAGE', numFaces: 1 });
   landmarker.TESS = FaceLandmarker.FACE_LANDMARKS_TESSELATION;
   return landmarker;
+}
+let segmenter = null;
+async function getSegmenter() { // separa piel, pelo y fondo: sirve para encontrar la oreja (piel rodeada de pelo)
+  if (segmenter) return segmenter;
+  const { ImageSegmenter, FilesetResolver } = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/vision_bundle.mjs');
+  const fs = await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/wasm');
+  segmenter = await ImageSegmenter.createFromOptions(fs, { baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite', delegate: 'CPU' }, runningMode: 'IMAGE', outputCategoryMask: true, outputConfidenceMasks: false });
+  return segmenter;
+}
+// busca dónde se une la oreja a la cabeza (arriba) en una foto de lado
+async function detectEar(d) {
+  const L = d.L, W = d.W, H = d.H, P = (i) => [L[i].x * W, L[i].y * H];
+  const nose = P(1), s = Math.hypot(...[0, 1].map((k) => P(10)[k] - P(152)[k]));
+  // el lado visible es el que queda más lejos de la nariz en la foto
+  const cand = [[127, 234], [356, 454]].map(([u, l]) => ({ u: P(u), l: P(l) }));
+  const vis = Math.abs(cand[0].l[0] - nose[0]) > Math.abs(cand[1].l[0] - nose[0]) ? cand[0] : cand[1];
+  const sg = Math.sign(vis.l[0] - nose[0]) || 1; // hacia la nuca en la foto
+  const guess = [vis.u[0] + sg * 0.05 * s, vis.u[1] + 0.03 * s];
+  try {
+    const seg = await getSegmenter();
+    const c = document.createElement('canvas'); c.width = W; c.height = H; c.getContext('2d').putImageData(d.img, 0, 0);
+    const r = seg.segment(c), cm = r.categoryMask, mw = cm.width, mh = cm.height, mask = cm.getAsUint8Array().slice(); r.close && r.close();
+    const fx = mw / W, fy = mh / H, faceSkin = (x, y) => mask[Math.min(mh - 1, Math.round(y * fy)) * mw + Math.min(mw - 1, Math.round(x * fx))] === 3;
+    // por fila: cuánto se extiende la piel de la cara hacia la nuca. La oreja es un "saliente" de piel entre el pelo
+    const cx = vis.l[0], y0 = Math.max(0, vis.u[1] - 0.25 * s), y1 = Math.min(H - 1, vis.u[1] + 0.45 * s), step = Math.max(1, Math.round(s / 200));
+    const prof = [];
+    for (let y = y0; y < y1; y += step) {
+      let ext = -1;
+      for (let t = 0; t < 0.45 * s; t += step) { const x = cx + sg * t; if (x < 0 || x >= W) break; if (faceSkin(x, y)) ext = t; }
+      prof.push({ y, ext });
+    }
+    const TH = 0.12 * s; let k0 = -1;
+    for (let i = 0; i + 2 < prof.length; i++) if (prof[i].ext > TH && prof[i + 1].ext > TH && prof[i + 2].ext > TH) { k0 = i; break; }
+    if (k0 < 0) return { pt: guess, auto: false }; // no se ve la oreja (pelo encima): estimación por la cara
+    const above = prof.slice(Math.max(0, k0 - 8), k0).map((q) => q.ext).filter((e) => e >= 0).sort((p1, p2) => p1 - p2);
+    const front = above.length ? above[above.length >> 1] : 0.06 * s; // donde termina la piel de la sien = frente de la oreja
+    return { pt: [cx + sg * (front + 0.02 * s), prof[k0].y + 0.03 * s], auto: true };
+  } catch (e) { console.warn('segmenter', e); return { pt: guess, auto: false }; }
+}
+function drawEar(k) {
+  const d = sideData[k], cv = $(k ? 'sideB' : 'sideA'), ctx = cv.getContext('2d'); ctx.putImageData(d.img, 0, 0);
+  if (!d.ear) return; const [x, y] = d.ear;
+  ctx.fillStyle = '#d9480f'; ctx.beginPath(); ctx.arc(x, y, Math.max(5, cv.width / 90), 0, 7); ctx.fill();
+}
+async function autoEars() {
+  vmsg('Buscando tus orejas en las fotos de lado…');
+  const res = [];
+  for (let k = 0; k < 2; k++) { if (!sideData[k]) return; const r = await detectEar(sideData[k]); sideData[k].ear = r.pt; res.push(r.auto); drawEar(k); }
+  for (const [k, id] of [[0, 'capA'], [1, 'capB']]) $(id).textContent = `Lado ${k + 1} (${Math.round(Math.abs(sideData[k].yaw) * 180 / Math.PI)}°): ${res[k] ? 'oreja encontrada' : 'oreja estimada (el pelo la tapa)'}. Si el punto no está donde la oreja se une arriba, toca el lugar correcto.`;
+  earsFromVideo();
 }
 let stage = '';
 async function onFile(e) {
@@ -623,7 +675,7 @@ function useFrames(front, A, B, W, H, lm, top) {
       const cv = $('topC'); cv.width = W; cv.height = H; cv.getContext('2d').putImageData(top.img, 0, 0); $('topFig').hidden = false;
       $('capT').textContent = `Desde arriba (${Math.round(top.pitch * 180 / Math.PI)}°): curvatura en los ojos ${tc.eyes.toFixed(0)}°, de la cabeza ${tc.head.toFixed(0)}°`;
     }
-    vmsg('Listo. Toca la oreja en las dos fotos de lado.');
+    autoEars();
 }
 
 // ---------- cámara en vivo: guía y captura automática ----------
@@ -714,9 +766,7 @@ $('vidcam').addEventListener('change', onVideo); $('vidpick').addEventListener('
 for (const [k, id] of [[0, 'sideA'], [1, 'sideB']]) $(id).addEventListener('click', (e) => {
   const d = sideData[k]; if (!d) return;
   const cv = $(id), r = cv.getBoundingClientRect(), x = (e.clientX - r.left) * cv.width / r.width, y = (e.clientY - r.top) * cv.height / r.height;
-  d.ear = [x, y];
-  const ctx = cv.getContext('2d'); ctx.putImageData(d.img, 0, 0);
-  ctx.fillStyle = '#d9480f'; ctx.beginPath(); ctx.arc(x, y, Math.max(5, cv.width / 90), 0, 7); ctx.fill();
+  d.ear = [x, y]; drawEar(k);
   earsFromVideo();
 });
 function earsFromVideo() {
