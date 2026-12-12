@@ -111,7 +111,14 @@ select{font:500 16px Inter,sans-serif;height:44px;border-radius:10px;border:1.5p
 <label class="btn" for="scanfile">Cargar escaneo 3D</label>
 <input class="file" id="scanfile" type="file" accept=".obj,.ply,.stl,.glb,model/stl,model/obj,model/gltf-binary,application/octet-stream">
 <button class="btn" id="undo" type="button" hidden>Deshacer punto</button>
+<label class="btn" for="sidescan" id="sidescanlbl" hidden>+ Agregar escaneo de un lado</label>
+<input class="file" id="sidescan" type="file" accept=".obj,.ply,.stl,.glb,model/stl,model/obj,model/gltf-binary,application/octet-stream">
 </div>
+<details class="note" style="margin-top:8px"><summary style="cursor:pointer;font-weight:600;color:var(--ink)">Cómo escanear los lados (orejas y laterales)</summary>
+<p style="margin:6px 0 0"><b>1. Frente:</b> escanea la cara de frente con la cámara Face ID (app tipo Heges), cárgalo y marca los 5 puntos.</p>
+<p style="margin:6px 0 0"><b>2. Cada lado, por separado:</b> haz un escaneo nuevo girando la cabeza hasta que la cámara vea de lleno la oreja y la sien, pero que todavía se vean <b>la pupila de ese lado y el puente de la nariz</b>. Pelo detrás de la oreja. Exporta igual que el de frente.</p>
+<p style="margin:6px 0 0"><b>3. Únelos:</b> toca "+ Agregar escaneo de un lado" y marca 3 puntos: pupila, puente de la nariz y oreja. La página lo calza con el de frente y revisa que los puntos coincidan (si no, te pide marcarlos de nuevo). La oreja de ese lado pasa a medirse desde el escaneo lateral.</p>
+</details>
 <p id="scanmsg" role="status" style="font-size:15px;font-weight:600;margin:10px 0 0;min-height:1.4em"></p>
 </section>
 
@@ -1259,55 +1266,109 @@ window.loadFaceScan = (d) => {
   } catch (err) { console.error(err); smsg('No pude leer el escaneo de la app: ' + (err && err.message ? err.message : err)); }
 };
 const smsg = (t) => { $('scanmsg').textContent = t; };
+async function parseScan(f) {
+  const ext = f.name.split('.').pop().toLowerCase(), buf = await f.arrayBuffer();
+  const base = 'https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/loaders/';
+  let geo;
+  if (ext === 'stl') { const { STLLoader } = await import(base + 'STLLoader.js'); geo = new STLLoader().parse(buf); }
+  else if (ext === 'ply') { const { PLYLoader } = await import(base + 'PLYLoader.js'); geo = new PLYLoader().parse(buf); }
+  else if (ext === 'obj') {
+    const { OBJLoader } = await import(base + 'OBJLoader.js'); const obj = new OBJLoader().parse(new TextDecoder().decode(buf));
+    const gs = []; obj.traverse((o) => { if (o.isMesh) { const g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry; const n = new THREE.BufferGeometry(); n.setAttribute('position', g.getAttribute('position')); gs.push(n); } });
+    if (!gs.length) throw new Error('el OBJ no tiene mallas');
+    const { mergeGeometries } = await import('https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/utils/BufferGeometryUtils.js');
+    geo = gs.length > 1 ? mergeGeometries(gs) : gs[0];
+  } else if (ext === 'glb') {
+    const { GLTFLoader } = await import(base + 'GLTFLoader.js');
+    const gl = await new Promise((ok, bad) => new GLTFLoader().parse(buf, '', ok, bad));
+    gl.scene.updateMatrixWorld(true); const gs = [];
+    gl.scene.traverse((o) => { if (o.isMesh) { let g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone(); const n = new THREE.BufferGeometry(); n.setAttribute('position', g.getAttribute('position').clone()); n.applyMatrix4(o.matrixWorld); gs.push(n); } });
+    if (!gs.length) throw new Error('el GLB no tiene mallas');
+    const { mergeGeometries } = await import('https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/utils/BufferGeometryUtils.js');
+    geo = gs.length > 1 ? mergeGeometries(gs) : gs[0];
+  } else throw new Error('usa un archivo .obj, .ply, .stl o .glb');
+  geo.computeBoundingBox();
+  const size = geo.boundingBox.getSize(new THREE.Vector3()), mx = Math.max(size.x, size.y, size.z);
+  const k = mx < 2 ? 1000 : mx < 60 ? 10 : 1; // metros, centímetros o milímetros
+  if (k !== 1) geo.scale(k, k, k);
+  geo.center(); geo.computeVertexNormals();
+  const col = geo.getAttribute('color');
+  const mat = col ? new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, side: THREE.DoubleSide }) : skin;
+  return { geo, mat, size: mx * k };
+}
 $('scanfile').addEventListener('change', async (e) => {
   const f = e.target.files && e.target.files[0]; e.target.value = '';
   if (!f) return;
-  smsg('Cargando escaneo…'); scanCloud = null;
+  smsg('Cargando escaneo…'); scanCloud = null; extraScans = []; sideMode = null;
   try {
-    const ext = f.name.split('.').pop().toLowerCase(), buf = await f.arrayBuffer();
-    const base = 'https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/loaders/';
-    let geo;
-    if (ext === 'stl') { const { STLLoader } = await import(base + 'STLLoader.js'); geo = new STLLoader().parse(buf); }
-    else if (ext === 'ply') { const { PLYLoader } = await import(base + 'PLYLoader.js'); geo = new PLYLoader().parse(buf); }
-    else if (ext === 'obj') {
-      const { OBJLoader } = await import(base + 'OBJLoader.js'); const obj = new OBJLoader().parse(new TextDecoder().decode(buf));
-      const gs = []; obj.traverse((o) => { if (o.isMesh) { const g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry; const n = new THREE.BufferGeometry(); n.setAttribute('position', g.getAttribute('position')); gs.push(n); } });
-      if (!gs.length) throw new Error('el OBJ no tiene mallas');
-      const { mergeGeometries } = await import('https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/utils/BufferGeometryUtils.js');
-      geo = gs.length > 1 ? mergeGeometries(gs) : gs[0];
-    } else if (ext === 'glb') {
-      const { GLTFLoader } = await import(base + 'GLTFLoader.js');
-      const gl = await new Promise((ok, bad) => new GLTFLoader().parse(buf, '', ok, bad));
-      gl.scene.updateMatrixWorld(true); const gs = [];
-      gl.scene.traverse((o) => { if (o.isMesh) { let g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone(); const n = new THREE.BufferGeometry(); n.setAttribute('position', g.getAttribute('position').clone()); n.applyMatrix4(o.matrixWorld); gs.push(n); } });
-      if (!gs.length) throw new Error('el GLB no tiene mallas');
-      const { mergeGeometries } = await import('https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/utils/BufferGeometryUtils.js');
-      geo = gs.length > 1 ? mergeGeometries(gs) : gs[0];
-    } else throw new Error('usa un archivo .obj, .ply, .stl o .glb');
-    geo.computeBoundingBox();
-    const size = geo.boundingBox.getSize(new THREE.Vector3()), mx = Math.max(size.x, size.y, size.z);
-    const k = mx < 2 ? 1000 : mx < 60 ? 10 : 1; // metros, centímetros o milímetros
-    if (k !== 1) geo.scale(k, k, k);
-    geo.center(); geo.computeVertexNormals();
-    const col = geo.getAttribute('color');
-    const mat = col ? new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, side: THREE.DoubleSide }) : skin;
+    const { geo, mat, size } = await parseScan(f);
     scanRoot.clear(); markers = []; picks = [];
     scanMesh = new THREE.Mesh(geo, mat); scanRoot.add(scanMesh);
     const sb = document.querySelector('.seg button[data-v=scan]'); sb.hidden = false;
-    $('undo').hidden = false; setView('scan');
-    smsg(`Escaneo de ${(mx * k).toFixed(0)} mm cargado. 1/5: ${STEPS[0]}`);
+    $('undo').hidden = false; $('sidescanlbl').hidden = true; setView('scan');
+    smsg(`Escaneo de ${size.toFixed(0)} mm cargado. 1/5: ${STEPS[0]}`);
   } catch (err) { console.error(err); smsg('No pude abrir el escaneo: ' + (err && err.message ? err.message : err)); }
 });
+// ---------- escaneos de los lados: se unen al de frente con 3 puntos que se ven en ambos ----------
+let extraScans = [], sideMode = null, basePicks = null, baseMtx = null, baseMesh = null;
+const SIDE_STEPS = ['Toca el centro de la pupila que se ve en este escaneo', 'Toca el puente de la nariz, entre los ojos', 'Toca donde la oreja se une a la cabeza, arriba (donde apoya la varilla)'];
+function frame3(a, b, c) { // sistema de ejes de un triángulo de 3 puntos
+  const o = a.clone().add(b).add(c).multiplyScalar(1 / 3), e1 = b.clone().sub(a).normalize();
+  const e3 = new THREE.Vector3().crossVectors(e1, c.clone().sub(a)).normalize(), e2 = new THREE.Vector3().crossVectors(e3, e1);
+  return { o, m: new THREE.Matrix4().makeBasis(e1, e2, e3) };
+}
+function alignSide() {
+  const [sp, sb, se] = sideMode.picks, res = [];
+  baseMesh.geometry.computeBoundingBox(); sideMode.geo.computeBoundingBox();
+  const baseC = baseMesh.geometry.boundingBox.getCenter(new THREE.Vector3());
+  for (const [bp, be, side] of [[basePicks[0], basePicks[3], -1], [basePicks[1], basePicks[4], 1]]) {
+    const bb = basePicks[2], per = (p, q, r) => p.distanceTo(q) + q.distanceTo(r) + r.distanceTo(p);
+    const s = per(bp, bb, be) / per(sp, sb, se);
+    const S = frame3(sp, sb, se), B = frame3(bp, bb, be);
+    const T = new THREE.Matrix4().makeTranslation(B.o.x, B.o.y, B.o.z).multiply(B.m).multiply(new THREE.Matrix4().makeScale(s, s, s)).multiply(S.m.clone().transpose()).multiply(new THREE.Matrix4().makeTranslation(-S.o.x, -S.o.y, -S.o.z));
+    const err = [[sp, bp], [sb, bb], [se, be]].reduce((t, [p, q]) => t + p.clone().applyMatrix4(T).distanceTo(q), 0) / 3;
+    // 3 puntos solos no distinguen un lado de su espejo: el que deja el escaneo del lado dentro de la cabeza es el correcto
+    const cen = sideMode.geo.boundingBox.getCenter(new THREE.Vector3()).applyMatrix4(T);
+    res.push({ T, s, err, side, ear: se.clone().applyMatrix4(T), off: cen.distanceTo(baseC) });
+  }
+  return res.sort((a, b) => (a.err + a.off * 0.2) - (b.err + b.off * 0.2))[0];
+}
+$('sidescan').addEventListener('change', async (e) => {
+  const f = e.target.files && e.target.files[0]; e.target.value = '';
+  if (!f || !basePicks) return;
+  smsg('Cargando escaneo del lado…');
+  try {
+    const { geo, mat } = await parseScan(f);
+    sideMode = { geo, mat, picks: [], marks: [] };
+    scanRoot.clear(); scanMesh = new THREE.Mesh(geo, mat); scanRoot.add(scanMesh); setView('scan');
+    smsg(`Escaneo del lado cargado. 1/3: ${SIDE_STEPS[0]}`);
+  } catch (err) { console.error(err); smsg('No pude abrir el escaneo: ' + (err && err.message ? err.message : err)); }
+});
+function addSidePick(p) {
+  const m = new THREE.Mesh(new THREE.SphereGeometry(1.6, 16, 12), new THREE.MeshBasicMaterial({ color: [0x1f8a5b, 0x2563eb, 0xd9480f][sideMode.picks.length] }));
+  m.position.copy(p); scanRoot.add(m); sideMode.picks.push(p.clone());
+  if (sideMode.picks.length < 3) { smsg(`${sideMode.picks.length + 1}/3: ${SIDE_STEPS[sideMode.picks.length]}`); return; }
+  const a = alignSide();
+  if (a.err > 6 || Math.abs(a.s - 1) > 0.15) { smsg(`Los puntos no calzan con tu escaneo de frente (diferencia ${a.err.toFixed(1)} mm, escala ×${a.s.toFixed(2)}). Toca "Deshacer punto" y márcalos de nuevo con cuidado.`); return; }
+  const g = sideMode.geo.clone(); g.applyMatrix4(a.T); g.computeVertexNormals();
+  extraScans = extraScans.filter((x) => x.side !== a.side); extraScans.push({ geo: g, mat: sideMode.mat, side: a.side });
+  basePicks[a.side < 0 ? 3 : 4] = a.ear; // la oreja del escaneo de lado es más confiable: se ve de lleno
+  const name = a.side < 0 ? 'derecho' : 'izquierdo';
+  sideMode = null;
+  scanRoot.clear(); scanMesh = baseMesh; scanRoot.add(baseMesh);
+  picks = basePicks.slice(); finishScan();
+  smsg(`✓ Lado ${name} unido (los 3 puntos calzan con ${a.err.toFixed(1)} mm de diferencia). Oreja y lateral ${name} ahora son medidos.` + (extraScans.length < 2 ? ' Puedes agregar el otro lado.' : ''));
+}
 let down = null;
 canvas.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; });
 canvas.addEventListener('pointerup', (e) => {
-  if (view !== 'scan' || !scanMesh || !down || picks.length >= 5) return;
+  if (view !== 'scan' || !scanMesh || !down || (!sideMode && picks.length >= 5) || (sideMode && sideMode.picks.length >= 3)) return;
   if (Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 6) return;
   const r = canvas.getBoundingClientRect(), ray = new THREE.Raycaster();
   ray.setFromCamera(new THREE.Vector2((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1), cam);
   ray.params.Points.threshold = 2.5;
   const hit = ray.intersectObjects(scanCloud ? [scanMesh, scanCloud] : [scanMesh], false)[0];
-  if (hit) addPick(hit.point);
+  if (hit) { if (sideMode) addSidePick(hit.point); else addPick(hit.point); }
 });
 function addPick(p, quiet) {
   const m = new THREE.Mesh(new THREE.SphereGeometry(1.6, 16, 12), new THREE.MeshBasicMaterial({ color: picks.length < 2 ? 0x1f8a5b : picks.length === 2 ? 0x2563eb : 0xd9480f }));
@@ -1317,6 +1378,7 @@ function addPick(p, quiet) {
 }
 window.__pick = (x, y, z) => addPick(new THREE.Vector3(x, y, z));
 $('undo').addEventListener('click', () => {
+  if (sideMode) { if (!sideMode.picks.length) return; sideMode.picks.pop(); const m = scanRoot.children[scanRoot.children.length - 1]; if (m !== scanMesh) scanRoot.remove(m); smsg(`${sideMode.picks.length + 1}/3: ${SIDE_STEPS[sideMode.picks.length]}`); return; }
   if (!picks.length) return;
   picks.pop(); const m = markers.pop(); scanRoot.remove(m); m.geometry.dispose();
   if (view !== 'scan') setView('scan');
@@ -1340,7 +1402,9 @@ function finishScan() {
   const mtx = new THREE.Matrix4().makeTranslation(0, 0, -14).multiply(basis).multiply(new THREE.Matrix4().makeTranslation(-pm.x, -pm.y, -pm.z));
   const g = scanMesh.geometry.clone(); g.applyMatrix4(mtx); g.computeVertexNormals();
   setNoseCloud(g.getAttribute('position').array);
+  baseMesh = scanMesh; basePicks = picks.map((p) => p.clone()); baseMtx = mtx.clone(); $('sidescanlbl').hidden = false;
   faceGroup.clear(); faceGroup.add(new THREE.Mesh(g, scanMesh.material)); face = true; faceKind = 'scan';
+  for (const x of extraScans) { const gx = x.geo.clone(); gx.applyMatrix4(mtx); gx.computeVertexNormals(); faceGroup.add(new THREE.Mesh(gx, x.mat)); }
   if (scanCloud) { const cg = scanCloud.geometry.clone(); cg.applyMatrix4(mtx); faceGroup.add(new THREE.Points(cg, scanCloud.material)); }
   if (photoPlane) { scene.remove(photoPlane); photoPlane = null; document.querySelector('.seg button[data-v=photo]').disabled = true; }
   roll = 0;
