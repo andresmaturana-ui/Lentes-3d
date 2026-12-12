@@ -728,6 +728,26 @@ function sharpness(ctx, L, W, H) {
   }
   return n ? s2 / n - (s1 / n) ** 2 : 0;
 }
+// guía con sonido: voz en español para cada paso, pitidos que suben de tono al girar, campanita al completar
+const audio = { on: true, ctx: null, said: '', saidAt: 0, beepAt: 0 };
+function audioUnlock() { // en iPhone el sonido sólo parte después de un toque
+  try { audio.ctx = audio.ctx || new (window.AudioContext || window.webkitAudioContext)(); audio.ctx.resume(); } catch (e) {}
+  try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } catch (e) {}
+}
+function beep(f, dur = 0.08, vol = 0.18) {
+  if (!audio.on || !audio.ctx) return; const t = audio.ctx.currentTime, o = audio.ctx.createOscillator(), g = audio.ctx.createGain();
+  o.frequency.value = f; o.type = 'sine'; g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  o.connect(g).connect(audio.ctx.destination); o.start(t); o.stop(t + dur + 0.02);
+}
+function ding() { beep(880, 0.15); setTimeout(() => beep(1320, 0.25), 130); }
+function say(t, again = 0) { // no repite la misma frase salvo que pasen "again" ms
+  if (!audio.on || !window.speechSynthesis) return; const now = performance.now();
+  if (t === audio.said && (!again || now - audio.saidAt < again)) return;
+  audio.said = t; audio.saidAt = now; speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(t); u.lang = 'es-ES'; u.rate = 1.05;
+  const v = speechSynthesis.getVoices().find((x) => /^es/i.test(x.lang)); if (v) u.voice = v;
+  speechSynthesis.speak(u);
+}
 async function startLive() {
   if (live) { // si ya tiene frente y lados, usa lo capturado aunque falte el paso desde arriba
     const got = live; stopLive('Escaneo detenido.');
@@ -738,6 +758,7 @@ async function startLive() {
   }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { vmsg('Este navegador no da acceso a la cámara. Abre la página en Safari.'); return; }
   const v = $('vprev');
+  audioUnlock(); audio.said = '';
   try {
     vmsg('Pidiendo permiso para la cámara…');
     const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
@@ -756,6 +777,19 @@ async function startLive() {
       const G = deg(GOAL), a = live.A ? deg(live.A.yaw) : 0, b = live.B ? deg(live.B.yaw) : 0, sd = a >= G && b >= G;
       const T = [['Frente', !!live.front, ''], ['Lado 1', a >= G, a ? `${a}°/${G}°` : ''], ['Lado 2', b >= G, b ? `${b}°/${G}°` : ''], ['Arriba', !!(live.top && live.top.pitch > 0.5), '']];
       let cur = T.findIndex((t) => !t[1]); if (cur === 1 && b > a && a < G && b >= G) cur = 1;
+      // sonido: frase al cambiar de paso, campanita al completar, pitidos que suben con el giro
+      const step = T.findIndex((t) => !t[1]), prev = live.step;
+      if (prev !== undefined && step !== prev) ding();
+      live.step = step;
+      const lost = !live.cur || performance.now() - live.cur.t > 1500;
+      if (lost) say('No veo tu cara', 4000);
+      else if (step === 0) say('Mira de frente a la cámara');
+      else if (step === 1 || step === 2) say(a >= G || b >= G ? 'Un lado listo. Ahora gira hacia el otro lado' : 'Bien. Ahora gira la cabeza despacio hacia un lado');
+      else if (step === 3) say(live.sidesAt && performance.now() - live.sidesAt < 2000 ? 'Lados listos. Vuelve al frente' : 'Ahora inclina la cabeza hacia abajo y quédate ahí');
+      if (!lost && (step === 1 || step === 2) && performance.now() - audio.beepAt > 350) {
+        const y = Math.abs(live.cur.yaw); if (y > 0.15) { audio.beepAt = performance.now(); beep(400 + 800 * Math.min(1, y / GOAL), 0.06, 0.12); }
+      }
+      if (!lost && step === 3 && live.cur.pitch > 0.3 && performance.now() - audio.beepAt > 350) { audio.beepAt = performance.now(); beep(400 + 800 * Math.min(1, live.cur.pitch / 0.5), 0.06, 0.12); }
       $('rectasks').innerHTML = T.map((t, i) => `<li class="${t[1] ? 'ok' : i === cur ? 'on' : ''}">${t[1] ? '✓ ' : ''}${t[0]}${!t[1] && t[2] ? '<br>' + t[2] : ''}</li>`).join('');
     };
     const tick = () => {
@@ -766,6 +800,7 @@ async function startLive() {
         const m = r.facialTransformationMatrixes && r.facialTransformationMatrixes[0] ? r.facialTransformationMatrixes[0].data : null;
         const L = r.faceLandmarks[0], yaw = m ? Math.atan2(m[8], m[10]) : 0, pitch = m ? Math.atan2(Math.abs(m[9]), m[10]) : 0;
         const fr = () => ({ yaw, pitch, L, img: ctx.getImageData(0, 0, W, H) });
+        live.cur = { yaw, pitch, t: performance.now() };
         const sidesDone = live.A && live.B && -live.A.yaw > GOAL && live.B.yaw > GOAL;
         if (sidesDone) { // paso 4: desde arriba (cabeza inclinada hacia abajo, de frente)
           const now = performance.now(); if (!live.sidesAt) { live.sidesAt = now; live.downN = 0; }
@@ -805,6 +840,7 @@ async function startLive() {
   } catch (err) { console.error(err); stopLive(); vmsg(err && err.name === 'NotAllowedError' ? 'No diste permiso a la cámara. Actívalo en Ajustes › Safari › Cámara y recarga.' : 'No pude abrir la cámara: ' + (err && err.message ? err.message : err)); }
 }
 function stopLive(msg) {
+  if (live && live.front) { ding(); say(live.A || live.A0 ? 'Listo, escaneo terminado' : 'Escaneo detenido'); }
   const v = $('vprev');
   if (live && live.stream) live.stream.getTracks().forEach((t) => t.stop());
   live = null; v.srcObject = null; v.hidden = true; v.style.transform = ''; $('livebtn').textContent = 'Escanear en vivo';
@@ -812,6 +848,7 @@ function stopLive(msg) {
   if (msg) vmsg(msg);
 }
 $('livebtn').addEventListener('click', startLive);
+$('recsnd').addEventListener('click', () => { audio.on = !audio.on; $('recsnd').textContent = audio.on ? '🔊 Sonido' : '🔇 Sin sonido'; if (!audio.on) speechSynthesis.cancel(); });
 $('recstop').addEventListener('click', () => { if (live) startLive(); else stopLive(); });
 $('meshon').addEventListener('change', () => showView());
 $('vidcam').addEventListener('change', onVideo); $('vidpick').addEventListener('change', onVideo);
@@ -1004,7 +1041,7 @@ syncSliders(); fromMeasures();
   <div id="recpanel">
     <p id="recmsg" role="status"></p>
     <ol id="rectasks"></ol>
-    <button class="btn main" id="recstop" type="button">Detener</button>
+    <div style="display:flex;gap:8px"><button class="btn" id="recsnd" type="button" style="flex:0 0 auto">🔊 Sonido</button><button class="btn main" id="recstop" type="button" style="flex:1">Detener</button></div>
   </div>
 </div>
 <style>
@@ -1017,7 +1054,7 @@ syncSliders(); fromMeasures();
 #rectasks li{font-size:13px;text-align:center;padding:8px 4px;border-radius:10px;background:#eef2f0;color:#555}
 #rectasks li.on{background:#0F766E;color:#fff;font-weight:700}
 #rectasks li.ok{background:#d1fae5;color:#065f46;font-weight:700}
-#recstop{width:100%}
+
 </style>
 </body>
 </html>
