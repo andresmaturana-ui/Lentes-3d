@@ -269,6 +269,68 @@ function bridgeGeo() {
   }
   return ext(new THREE.Shape(top.concat(bot.reverse())), P.D);
 }
+// ---------- puente moldeado a tu nariz (comodidad: el peso se reparte en toda la superficie) ----------
+let noseCloud = null; // puntos de tu nariz en mm, en coordenadas de la montura (de la malla medida)
+function setNoseCloud(pos) {
+  const pts = []; for (let i = 0; i < pos.length; i += 3) { const x = pos[i], y = pos[i + 1], z = pos[i + 2]; if (Math.abs(x) < 22 && y > -40 && y < 18) pts.push([x, y, z]); }
+  noseCloud = pts.length > 20 ? pts : null;
+  if (noseCloud) fitNose();
+}
+// modelo suave de tu nariz: en cada altura, un corte z = a + b·x² ajustado a los puntos medidos (sin ruido ni picos)
+let noseFit = null;
+function fitNose() {
+  noseFit = new Map();
+  for (let y = -30; y <= 16; y++) {
+    let S = [0, 0, 0, 0, 0]; // Σw, Σw·u, Σw·u², Σw·z, Σw·u·z con u = x²
+    for (const [x, yy, z] of noseCloud) { if (Math.abs(x) > 13) continue; const w = Math.exp(-(((yy - y) / 3) ** 2)); if (w < 0.02) continue; const u = x * x; S[0] += w; S[1] += w * u; S[2] += w * u * u; S[3] += w * z; S[4] += w * u * z; }
+    const det = S[0] * S[2] - S[1] * S[1]; if (S[0] < 0.5 || Math.abs(det) < 1e-6) continue;
+    const bb = Math.min(-0.01, (S[0] * S[4] - S[1] * S[3]) / det), aa = (S[3] - bb * S[1]) / S[0];
+    noseFit.set(y, [aa, bb]);
+  }
+  const ks = [...noseFit.keys()], sm = new Map(); // suavizado entre alturas
+  for (const y of ks) { let A = 0, B = 0, n = 0; for (let d = -2; d <= 2; d++) { const v = noseFit.get(y + d); if (v) { A += v[0]; B += v[1]; n++; } } sm.set(y, [A / n, B / n]); }
+  noseFit = sm;
+}
+function noseAB(y) {
+  const y0 = Math.floor(y), t = y - y0, p = noseFit.get(y0) || noseFit.get(y0 + 1), q = noseFit.get(y0 + 1) || p;
+  if (!p) return [-20, -0.05]; return [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
+}
+function noseZ(x, y) { const [aa, bb] = noseAB(y); return aa + bb * x * x; }
+const PAD = { gap: 0.4, th: 2.4, drop: 17 }; // holgura con la piel, espesor de la pieza, cuánto baja por los lados
+function padGeo() {
+  if (!noseCloud) return null;
+  const yTop = P.H * 0.16 - P.T / 2 + 1, NX = 18, NY = 14, inner = [], outer = [];
+  const zMax = -0.2, zLim = zMax - PAD.gap - PAD.th; // la pieza tiene que quedar detrás del frente
+  let drop = 4; while (drop < PAD.drop && noseZ(0, yTop - drop - 0.5) < zLim) drop += 0.5; // baja hasta donde el dorso de la nariz llega al frente
+  if (noseZ(0, yTop) > zLim) return null; // tu nariz queda delante del puente: no cabe una pieza moldeada
+  for (let j = 0; j <= NY; j++) {
+    const y = yTop - drop * j / NY, zd = noseZ(0, y);
+    const wx = clamp(Math.sqrt(8 / -noseAB(y)[1]), 5, 12); // hasta donde la nariz se hunde 8 mm
+    for (let i = 0; i <= NX; i++) {
+      const x = -wx + 2 * wx * i / NX, z0 = Math.min(noseZ(x, y), zLim);
+      const gx = (noseZ(x + 0.5, y) - noseZ(x - 0.5, y)), gy = (noseZ(x, y + 0.5) - noseZ(x, y - 0.5));
+      const n = new THREE.Vector3(-gx, -gy, 1).normalize();
+      const a = new THREE.Vector3(x, y, z0).addScaledVector(n, PAD.gap), b = a.clone().addScaledVector(n, PAD.th);
+      inner.push(a); outer.push(b);
+    }
+  }
+  const pos = [], idx = [], W = NX + 1, v = (p) => { pos.push(p.x, p.y, p.z); return pos.length / 3 - 1; };
+  const I = inner.map(v), O = outer.map(v);
+  for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) {
+    const a = j * W + i, b = a + 1, c = a + W, d = c + 1;
+    idx.push(I[a], I[b], I[c], I[b], I[d], I[c]); idx.push(O[a], O[c], O[b], O[b], O[c], O[d]);
+  }
+  const edge = (k1, k2) => idx.push(I[k1], O[k1], I[k2], O[k1], O[k2], I[k2]);
+  for (let i = 0; i < NX; i++) { edge(i + 1, i); edge(NY * W + i, NY * W + i + 1); }
+  for (let j = 0; j < NY; j++) { edge(j * W, (j + 1) * W); edge((j + 1) * W + NX, j * W + NX); }
+  const pad = new THREE.BufferGeometry(); pad.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); pad.setIndex(idx); pad.computeVertexNormals();
+  // unión con el frente: de la parte de arriba de la pieza hasta la cara trasera del frente (z = 0)
+  const top = outer.slice(0, W), sh = new THREE.Shape();
+  sh.moveTo(top[0].x, Math.min(top[0].z, 0) - 0.5); for (const q of top) sh.lineTo(q.x, Math.min(q.z, 0) - 0.5);
+  sh.lineTo(top[NX].x, 0.6); sh.lineTo(top[0].x, 0.6); sh.closePath();
+  const link = new THREE.ExtrudeGeometry(sh, { depth: 3.5, bevelEnabled: false }); link.rotateX(Math.PI / 2); link.translate(0, yTop + 3.5 - 0.6, 0);
+  return [pad.toNonIndexed(), link.toNonIndexed()];
+}
 function templeY() { return isCam() ? P.H / 2 + P.T - P.th / 2 - 1.5 : P.H * 0.2; }
 function endGeo(side) {
   const x0 = P.B / 2 + P.W + P.T * 0.5, len = P.T * 0.5 + (isCam() ? 7 : 5), h = isCam() ? P.th + 2 : 6, y = templeY();
@@ -396,7 +458,7 @@ function neckGeo(cz, earX, rzB, skull, cy) {
       const t = ((ax) * ez - (az - cz) * ex) / den, u = ((ax) * dz - (az - cz) * dx) / den;
       if (t > 0 && u >= 0 && u <= 1 && (!hit || t > hit[0])) hit = [t, ay + (by - ay) * u];
     }
-    if (hit) ring0.push([dx * hit[0], hit[1] - 2, cz + dz * hit[0]]);
+    if (hit) { const r = hit[0] - 4; ring0.push([dx * r, hit[1] + 8, cz + dz * r]); } // arranca un poco por dentro y arriba de la mandíbula: sin rendijas
     else { // nuca: radio del cráneo a esa altura y ángulo (un poco hacia adentro para que quede unido)
       const yb = -48, sp = skull.getAttribute('position'); let r = 0;
       for (let i = 0; i < sp.count; i++) { const x = sp.getX(i), y = sp.getY(i) + cy, z = sp.getZ(i); if (Math.abs(y - yb) > 5) continue; const rr = Math.hypot(x, z); if ((x * dx + z * dz) / (rr || 1) > 0.995) r = Math.max(r, rr); }
@@ -512,6 +574,7 @@ function rebuild() {
   const front = [];
   for (const side of [-1, 1]) { front.push(wrapGeo(rimGeo(side), side)); front.push(wrapGeo(endGeo(side), side)); }
   front.push(bridgeGeo());
+  const pads = padGeo(); if (pads) for (const g of pads) { g.deleteAttribute('uv'); front.push(g); }
   for (const g of front) frameGroup.add(new THREE.Mesh(g, frameMat));
   // temples attached at the end pieces
   const dx = P.W + P.T * 0.5 + 0.5 + (isCam() ? 2 : 0), w = P.wrap * Math.PI / 180;
@@ -599,7 +662,7 @@ $('apply').addEventListener('click', () => {
   fromMeasures();
 });
 $('sample').addEventListener('click', () => {
-  Object.assign(M, { sd: null, dp: 63, tw: 136, fw: 142, br: 18, cv: 28, ew: 150, ed: 100, ne: 104 }); face = null; faceGroup.clear(); faceKind = '';
+  noseCloud = null; Object.assign(M, { sd: null, dp: 63, tw: 136, fw: 142, br: 18, cv: 28, ew: 150, ed: 100, ne: 104 }); face = null; faceGroup.clear(); faceKind = '';
   if (photoPlane) { scene.remove(photoPlane); photoPlane = null; } roll = 0; document.querySelector('.seg button[data-v=photo]').disabled = true; if (view === 'photo') setView('worn'); $('photo').style.display = 'none';
   showMeasures(); $('mnote').textContent = 'Valores de ejemplo. Toma una foto para usar los tuyos.'; setStatus('Usando medidas de ejemplo.'); fromMeasures();
 });
@@ -727,7 +790,7 @@ function analyze(L, c, ctx, tess) { M.sd = null;
   const m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
   const pos = new Float32Array(L.length * 3);
   for (let i = 0; i < L.length; i++) { const q = p(i); pos[i * 3] = (q[0] - m[0]) / ppm; pos[i * 3 + 1] = -(q[1] - m[1]) / ppm; pos[i * 3 + 2] = -(q[2] - m[2]) / ppm - 14; }
-  faceGroup.clear(); facePts = pos;
+  faceGroup.clear(); facePts = pos; setNoseCloud(pos);
   const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   if (tess && tess.length) { const idx = []; for (const e of tess) idx.push(e.start, e.end); geo.setIndex(idx); faceGroup.add(new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0x2b5c45, transparent: true, opacity: 0.3 }))); }
   else faceGroup.add(new THREE.Points(geo, new THREE.PointsMaterial({ color: 0x2b5c45, size: 1.2 })));
@@ -1120,6 +1183,7 @@ function finishScan() {
   const basis = new THREE.Matrix4().makeBasis(X, Y, F).transpose();
   const mtx = new THREE.Matrix4().makeTranslation(0, 0, -14).multiply(basis).multiply(new THREE.Matrix4().makeTranslation(-pm.x, -pm.y, -pm.z));
   const g = scanMesh.geometry.clone(); g.applyMatrix4(mtx); g.computeVertexNormals();
+  setNoseCloud(g.getAttribute('position').array);
   faceGroup.clear(); faceGroup.add(new THREE.Mesh(g, scanMesh.material)); face = true; faceKind = 'scan';
   if (scanCloud) { const cg = scanCloud.geometry.clone(); cg.applyMatrix4(mtx); faceGroup.add(new THREE.Points(cg, scanCloud.material)); }
   if (photoPlane) { scene.remove(photoPlane); photoPlane = null; document.querySelector('.seg button[data-v=photo]').disabled = true; }
