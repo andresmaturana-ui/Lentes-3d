@@ -83,10 +83,11 @@ select{font:500 16px Inter,sans-serif;height:44px;border-radius:10px;border:1.5p
 </section>
 
 <section>
-<h2>1a. O graba un video girando la cabeza (solo)</h2>
-<p class="note" style="margin:0 0 10px">Dos formas, ambas sirven: <b>brazo estirado</b> con el teléfono a la altura de los ojos, moviéndolo en arco de un lado a otro mientras tu cabeza mira al frente; o <b>teléfono quieto</b> y tú girando la cabeza. Graba 6 a 10 segundos, empieza de frente y llega hasta casi ver tu perfil en cada lado. Pelo detrás de las orejas y la cara siempre dentro del cuadro.</p>
+<h2>1a. O escanéate girando la cabeza (solo)</h2>
+<p class="note" style="margin:0 0 10px">Dos formas, ambas sirven: <b>brazo estirado</b> con el teléfono a la altura de los ojos, moviéndolo en arco de un lado a otro mientras tu cabeza mira al frente; o <b>teléfono quieto</b> y tú girando la cabeza. Empieza de frente y llega hasta casi ver tu perfil en cada lado; "Escanear en vivo" te guía y captura solo. Pelo detrás de las orejas y la cara siempre dentro del cuadro.</p>
 <div class="btns">
-<label class="btn main" for="vidcam">Grabar video</label>
+<button class="btn main" id="livebtn" type="button">Escanear en vivo</button>
+<label class="btn" for="vidcam">Grabar video</label>
 <input class="file" id="vidcam" type="file" accept="video/*" capture="user">
 <label class="btn" for="vidpick">Elegir video</label>
 <input class="file" id="vidpick" type="file" accept="video/*">
@@ -500,8 +501,7 @@ async function onVideo(e) {
     await new Promise((ok) => {
       const done = () => ok();
       v.onended = done; let tm = setTimeout(done, (dur + 4) * 1000);
-      if (v.requestVideoFrameCallback) { const cb = () => { grab(); if (!v.ended) v.requestVideoFrameCallback(cb); }; v.requestVideoFrameCallback(cb); }
-      else { const t = setInterval(() => { if (v.ended) clearInterval(t); else grab(); }, 60); }
+      const t = setInterval(() => { if (v.ended) clearInterval(t); else if (!v.paused) grab(); }, 60);
       v.play().catch((er) => { clearTimeout(tm); tm = setTimeout(done, 90000); vmsg('El navegador no dejó reproducir el video solo. Toca ▶︎ en el video para que lo lea.'); v.controls = true; });
     });
     v.pause(); v.hidden = true;
@@ -525,7 +525,11 @@ async function onVideo(e) {
     if (frames.length < 3) { vmsg(`Encontré tu cara en ${frames.length} de ${shots.length} cuadros. Prueba con más luz, la cara más grande en la pantalla y moviéndote más lento.`); return; }
     frames.sort((a, b) => a.yaw - b.yaw);
     const front = frames.reduce((a, b) => (Math.abs(b.yaw) < Math.abs(a.yaw) ? b : a));
-    const A = frames[0], B = frames[frames.length - 1];
+    useFrames(front, frames[0], frames[frames.length - 1], W, H, lm);
+  } catch (err) { console.error(err); vmsg('No pude procesar el video: ' + (err && err.message ? err.message : err)); }
+  finally { setTimeout(() => URL.revokeObjectURL(url), 1000); v.controls = false; v.hidden = true; }
+}
+function useFrames(front, A, B, W, H, lm) {
     // foto de frente → medidas de siempre
     const pc = $('photo'); pc.width = W; pc.height = H; const pctx = pc.getContext('2d'); pctx.putImageData(front.img, 0, 0); pc.style.display = 'block';
     analyze(front.L, pc, pctx, lm.TESS);
@@ -539,9 +543,59 @@ async function onVideo(e) {
     $('capB').textContent = `Lado 2 (${deg(B.yaw)}°): toca donde la oreja se une a la cabeza, arriba`;
     $('sides').hidden = false;
     vmsg('Listo. Toca la oreja en las dos fotos de lado.');
-  } catch (err) { console.error(err); vmsg('No pude procesar el video: ' + (err && err.message ? err.message : err)); }
-  finally { setTimeout(() => URL.revokeObjectURL(url), 1000); v.controls = false; v.hidden = true; }
 }
+
+// ---------- cámara en vivo: guía y captura automática ----------
+let live = null;
+async function startLive() {
+  if (live) { stopLive('Escaneo detenido.'); return; }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { vmsg('Este navegador no da acceso a la cámara. Abre la página en Safari.'); return; }
+  const v = $('vprev');
+  try {
+    vmsg('Pidiendo permiso para la cámara…');
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+    v.srcObject = stream; v.muted = true; v.playsInline = true; v.hidden = false; v.style.transform = 'scaleX(-1)';
+    await v.play();
+    $('livebtn').textContent = 'Detener';
+    const lm = await getLandmarker();
+    const sc = Math.min(1, 640 / Math.max(v.videoWidth, v.videoHeight));
+    const W = Math.round(v.videoWidth * sc), H = Math.round(v.videoHeight * sc);
+    const c = document.createElement('canvas'); c.width = W; c.height = H; const ctx = c.getContext('2d', { willReadFrequently: true });
+    live = { stream, front: null, A: null, B: null, seen: 0 };
+    const deg = (y) => Math.round(Math.abs(y) * 180 / Math.PI), GOAL = 0.6; // ~35°
+    const tick = () => {
+      if (!live) return;
+      ctx.drawImage(v, 0, 0, W, H);
+      const r = lm.detect(c);
+      if (r.faceLandmarks && r.faceLandmarks.length) {
+        const m = r.facialTransformationMatrixes && r.facialTransformationMatrixes[0] ? r.facialTransformationMatrixes[0].data : null;
+        const L = r.faceLandmarks[0], yaw = m ? Math.atan2(m[8], m[10]) : 0;
+        const fr = () => ({ yaw, L, img: ctx.getImageData(0, 0, W, H) });
+        if (Math.abs(yaw) < 0.12 && (!live.front || Math.abs(yaw) < Math.abs(live.front.yaw))) live.front = fr();
+        if (live.front && yaw < 0 && (!live.A || yaw < live.A.yaw)) live.A = fr();
+        if (live.front && yaw > 0 && (!live.B || yaw > live.B.yaw)) live.B = fr();
+        const a = live.A ? deg(live.A.yaw) : 0, b = live.B ? deg(live.B.yaw) : 0;
+        if (!live.front) vmsg('Mira de frente a la cámara…');
+        else if (a < 35 && b < 35) vmsg(`✓ Frente. Ahora gira despacio la cabeza (o mueve el brazo) hacia un lado… ${Math.max(a, b)}°`);
+        else if (a < 35 || b < 35) vmsg(`✓ Un lado (${Math.max(a, b)}°). Ahora hacia el otro lado… ${Math.min(a, b)}°`);
+        if (live.front && live.A && live.B && -live.A.yaw > GOAL && live.B.yaw > GOAL) {
+          const got = live; stopLive();
+          useFrames(got.front, got.A, got.B, W, H, lm);
+          return;
+        }
+      } else if (++live.seen % 10 === 0) vmsg('No veo tu cara: acércate y busca más luz.');
+      setTimeout(tick, 60);
+    };
+    tick();
+  } catch (err) { console.error(err); stopLive(); vmsg(err && err.name === 'NotAllowedError' ? 'No diste permiso a la cámara. Actívalo en Ajustes › Safari › Cámara y recarga.' : 'No pude abrir la cámara: ' + (err && err.message ? err.message : err)); }
+}
+function stopLive(msg) {
+  const v = $('vprev');
+  if (live && live.stream) live.stream.getTracks().forEach((t) => t.stop());
+  live = null; v.srcObject = null; v.hidden = true; v.style.transform = ''; $('livebtn').textContent = 'Escanear en vivo';
+  if (msg) vmsg(msg);
+}
+$('livebtn').addEventListener('click', startLive);
 $('vidcam').addEventListener('change', onVideo); $('vidpick').addEventListener('change', onVideo);
 for (const [k, id] of [[0, 'sideA'], [1, 'sideB']]) $(id).addEventListener('click', (e) => {
   const d = sideData[k]; if (!d) return;
