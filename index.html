@@ -409,8 +409,9 @@ function skullGeo(rx, up, down, rzF, rzB, keepLow) {
     v.fromBufferAttribute(p, i);
     const { x, y, z } = v, low = keepLow ? 0 : ss((-y - 0.3) / 0.6); // con cara medida no se angosta abajo: ahí empalma con mandíbula y cuello
     const Y = y * (y > 0 ? up : down);
-    const X = x * rx * (1 - 0.08 * y * y) * (1 - 0.38 * low);
-    let Z = z * (z > 0 ? rzF : rzB);
+    const full = y > 0 ? Math.pow(Math.max(0, 1 - y * y), 1 / 2.3) / Math.sqrt(Math.max(1e-6, 1 - y * y)) : 1; // bóveda redonda, no cónica
+    const X = x * rx * full * (1 - 0.38 * low);
+    let Z = z * (z > 0 ? rzF : rzB) * full;
     if (z > 0) Z *= (1 - 0.3 * ss((0.65 - y) / 0.75)) * (1 - 0.3 * low);
     else Z *= (1 + 0.07 * Math.exp(-(((y - 0.1) / 0.35) ** 2))) * (1 - 0.25 * low);
     p.setXYZ(i, X, Y, Z);
@@ -442,7 +443,8 @@ function conformToFace(g, ox, oy, oz) {
     const inn = inside(x, y), d = inn ? 0 : edgeDist(x, y), w = inn ? 1 : Math.max(0, 1 - d / 22);
     if (w <= 0) continue;
     const fz0 = zAt(x, y), wd = inn ? 1 : clamp(1 - (Math.abs(fz0 - z) - 15) / 25, 0, 1); // a los lados se desvanece suave (sin agujeros)
-    const fz = fz0 - 0.6, w2 = w * wd, ws = w2 * w2 * (3 - 2 * w2);
+    const wz = clamp((z - oz) / 30, 0, 1); // cerca del plano medio lateral no tira (evita la ranura junto a la sien)
+    const fz = fz0 - 0.6, w2 = w * wd * (inn ? 1 : wz), ws = w2 * w2 * (3 - 2 * w2);
     p.setZ(i, (z + (fz - z) * ws) - oz);
     if (inn) col.set(C_MEAS, i * 3); else for (let j = 0; j < 3; j++) col[i * 3 + j] = C_EST[j] + (C_MEAS[j] - C_EST[j]) * ws * 0.5;
   }
@@ -500,22 +502,9 @@ function buildHead() {
   const earZ = -6 - M.ne, earX = M.ew / 2, earY = -2;
   const cz = earZ + 10, rzF = (-10 - cz) / 0.82, rzB = cz - (earZ - 95), cy = 8;
   const chinY = facePts ? facePts[152 * 3 + 1] : -80;
-  const up = M.prof ? clamp(M.prof.top - cy, 80, 160) : 118; // altura medida de perfil (con pelo)
+  const up = 106; // bóveda estimada; el perfil medido (con pelo) se dibuja aparte, no infla el cráneo
   const sg = skullGeo(earX + 1, up, facePts ? cy - chinY + 4 : 120, rzF, rzB, !!facePts); conformToFace(sg, 0, cy, cz);
-  if (M.prof && facePts) { // nuca: la curva real de tu perfil en la línea media; los lados la siguen
-    const sp = sg.getAttribute('position'), z0 = facePts[168 * 3 + 2], B = M.prof.back, bin = (y) => Math.round(y / 4);
-    const zb = (y) => { let lo = null, hi = null; for (const q of B) { if (q[0] <= y && (!lo || q[0] > lo[0])) lo = q; if (q[0] >= y && (!hi || q[0] < hi[0])) hi = q; } const q = lo && hi ? (hi[0] === lo[0] ? lo[1] : lo[1] + (hi[1] - lo[1]) * (y - lo[0]) / (hi[0] - lo[0])) : (lo || hi)[1]; return z0 - q; };
-    const yMin = Math.min(...B.map((q) => q[0])), yMax = Math.max(...B.map((q) => q[0])), mid = new Map();
-    for (let i = 0; i < sp.count; i++) { const y = sp.getY(i) + cy, z = sp.getZ(i) + cz; if (z >= cz || Math.abs(sp.getX(i)) > 10) continue; const k = bin(y); mid.set(k, Math.min(mid.get(k) ?? 1e9, z)); }
-    let col = sg.getAttribute('color'); if (!col) { col = new THREE.BufferAttribute(new Float32Array(sp.count * 3), 3); for (let i = 0; i < sp.count; i++) col.setXYZ(i, ...C_EST); sg.setAttribute('color', col); }
-    for (let i = 0; i < sp.count; i++) {
-      const y = sp.getY(i) + cy, z = sp.getZ(i) + cz; if (z >= cz || y < yMin || y > yMax) continue;
-      const m = mid.get(bin(y)); if (m === undefined || m >= cz - 5) continue;
-      const k = clamp((zb(y) - cz) / (m - cz), 0.6, 1.6); sp.setZ(i, (z - cz) * k);
-      const w = Math.max(0, 1 - Math.abs(sp.getX(i)) / (earX * 0.8)); col.setXYZ(i, ...C_EST.map((c, j) => c + (C_PROF[j] - c) * w));
-    }
-    col.needsUpdate = true; sg.computeVertexNormals();
-  }
+
   if (facePts) { // debajo de la nuca el cráneo se mete dentro del cuello (no asoma por detrás)
     const sp = sg.getAttribute('position');
     for (let i = 0; i < sp.count; i++) { const y = sp.getY(i) + cy, z = sp.getZ(i); if (y > -48 || z > 10) continue; const k = 1 - 0.4 * Math.min(1, (-48 - y) / 25); sp.setX(i, sp.getX(i) * k); sp.setZ(i, z * k); }
@@ -524,6 +513,10 @@ function buildHead() {
   const head = meshOf(sg, true);
   head.position.set(0, cy, cz);
   headGroup.add(head);
+  if (M.prof && facePts) { // silueta medida de perfil (cabeza + pelo), en la línea media: café = incluye pelo
+    const z0 = facePts[168 * 3 + 2], pts = M.prof.back.map(([y, d]) => new THREE.Vector3(0, y, z0 - d));
+    for (const x of [-0.6, 0.6]) { const g = new THREE.BufferGeometry().setFromPoints(pts.map((p) => p.clone().setX(x))); headGroup.add(new THREE.Line(g, new THREE.LineBasicMaterial({ color: 0x7a4a24 }))); }
+  }
   if (facePts) headGroup.add(meshOf(neckGeo(cz, earX, rzB, sg, cy), true));
   else { const neck = meshOf(new THREE.CylinderGeometry(44, 50, 120, 40, 6, true), true); neck.scale.set(1, 1, 0.92); neck.position.set(0, -105, cz - 12); headGroup.add(neck); }
   for (const sx of [-1, 1]) { // oreja anatómica: la unión de arriba queda en el punto medido
@@ -628,7 +621,7 @@ function showView() {
   if (photoPlane) photoPlane.visible = view === 'photo';
   frameGroup.rotation.z = view === 'photo' ? roll : 0;
   ctl.enabled = view !== 'photo'; $('meshlbl').hidden = view !== 'photo';
-  document.getElementById('hint').textContent = view === 'photo' ? 'Mueve los deslizadores y mira cómo cambian en tu cara' : view === 'worn' && faceKind === 'photo' ? (M.prof ? 'Beige: contorno de perfil medido (incluye pelo) · ' : '') + 'Color piel: tu cara, medida · gris: estimado (cráneo, cuello y forma de las orejas; sólo su posición y separación salen de tus medidas) · punto rojo: donde apoya la varilla. Arrastra para girar.' : 'Arrastra para girar · pellizca o usa la rueda para acercar';
+  document.getElementById('hint').textContent = view === 'photo' ? 'Mueve los deslizadores y mira cómo cambian en tu cara' : view === 'worn' && faceKind === 'photo' ? (M.prof ? 'Línea café: tu silueta de perfil medida (con pelo) · ' : '') + 'Color piel: tu cara, medida · gris: estimado (cráneo, cuello y forma de las orejas; sólo su posición y separación salen de tus medidas) · punto rojo: donde apoya la varilla. Arrastra para girar.' : 'Arrastra para girar · pellizca o usa la rueda para acercar';
 }
 function fitOrtho() {
   const w = canvas.clientWidth || 1, h = canvas.clientHeight || 1, half = Math.max(M.fw * 0.62, 70);
