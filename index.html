@@ -645,7 +645,11 @@ function sharpness(ctx, L, W, H) {
   return n ? s2 / n - (s1 / n) ** 2 : 0;
 }
 async function startLive() {
-  if (live) { stopLive('Escaneo detenido.'); return; }
+  if (live) { // si ya tiene frente y lados, usa lo capturado aunque falte el paso desde arriba
+    const got = live; stopLive('Escaneo detenido.');
+    if (got.front && got.A && got.B && got.W && got.lm) useFrames(got.front, got.A, got.B, got.W, got.H, got.lm, got.top);
+    return;
+  }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { vmsg('Este navegador no da acceso a la cámara. Abre la página en Safari.'); return; }
   const v = $('vprev');
   try {
@@ -658,7 +662,7 @@ async function startLive() {
     const sc = Math.min(1, 640 / Math.max(v.videoWidth, v.videoHeight));
     const W = Math.round(v.videoWidth * sc), H = Math.round(v.videoHeight * sc);
     const c = document.createElement('canvas'); c.width = W; c.height = H; const ctx = c.getContext('2d', { willReadFrequently: true });
-    live = { stream, front: null, A: null, B: null, top: null, seen: 0, ratio0: 0 };
+    live = { stream, front: null, A: null, B: null, top: null, seen: 0, ratio0: 0, W, H, lm };
     const noseRatio = (L) => { const ey = (L[33].y + L[263].y) / 2; return (L[1].y - ey) / (L[152].y - ey); };
     const deg = (y) => Math.round(Math.abs(y) * 180 / Math.PI), GOAL = 0.6; // ~35°
     const tick = () => {
@@ -671,11 +675,14 @@ async function startLive() {
         const fr = () => ({ yaw, pitch, L, img: ctx.getImageData(0, 0, W, H) });
         const sidesDone = live.A && live.B && -live.A.yaw > GOAL && live.B.yaw > GOAL;
         if (sidesDone) { // paso 4: desde arriba (cabeza inclinada hacia abajo, de frente)
-          const down = noseRatio(L) > live.ratio0 + 0.06;
-          if (down && Math.abs(yaw) < 0.25 && pitch > (live.top ? live.top.pitch : 0.42)) live.top = fr();
+          const now = performance.now(); if (!live.sidesAt) { live.sidesAt = now; live.downN = 0; }
+          if (now - live.sidesAt < 2000) { vmsg('✓ Frente y lados. Vuelve a mirar de frente… (no detengas, sigue grabando)'); setTimeout(tick, 60); return; }
+          const down = noseRatio(L) > live.ratio0 + 0.08 && Math.abs(yaw) < 0.25 && pitch > 0.35;
+          live.downN = down ? live.downN + 1 : 0; // tiene que mantenerse inclinada varios cuadros seguidos, no un salto
+          if (down && live.downN >= 4 && pitch > (live.top ? live.top.pitch : 0.42)) live.top = fr();
           const p = Math.round(pitch * 180 / Math.PI);
-          if (live.top && live.top.pitch > 0.62) { const got = live; stopLive(); useFrames(got.front, got.A, got.B, W, H, lm, got.top); return; }
-          vmsg(`✓ Frente y lados. Último: inclina la cabeza hacia abajo (o sube el teléfono sobre tu frente), mirando de frente… ${down ? p : 0}° de 35°`);
+          if (live.top && live.top.pitch > 0.62 && live.downN >= 10) { const got = live; stopLive(); useFrames(got.front, got.A, got.B, W, H, lm, got.top); return; }
+          vmsg(`Último paso, sigue grabando: inclina la cabeza hacia abajo despacio (o sube el teléfono sobre tu frente), mirando de frente y quédate ahí… ${down ? p : 0}° de 35°`);
           setTimeout(tick, 60); return;
         }
         if (Math.abs(yaw) < 0.12 && pitch < 0.15) { // frente: la más nítida (no movida) y derecha
