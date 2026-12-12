@@ -630,7 +630,7 @@ function analyze(L, c, ctx, tess) {
 }
 
 // ---------- video: cuadros de frente y de lado ----------
-const vmsg = (t) => { $('vidmsg').textContent = t; };
+const vmsg = (t) => { $('vidmsg').textContent = t; $('recmsg').textContent = t; };
 let sideData = [null, null];
 async function onVideo(e) {
   const f = e.target.files && e.target.files[0]; e.target.value = '';
@@ -742,6 +742,7 @@ async function startLive() {
     vmsg('Pidiendo permiso para la cámara…');
     const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
     v.srcObject = stream; v.muted = true; v.playsInline = true; v.hidden = false; v.style.transform = 'scaleX(-1)';
+    $('recvid').appendChild(v); $('recov').hidden = false; document.body.style.overflow = 'hidden';
     await v.play();
     $('livebtn').textContent = 'Detener';
     const lm = await getLandmarker();
@@ -751,6 +752,12 @@ async function startLive() {
     live = { stream, front: null, A: null, B: null, top: null, seen: 0, ratio0: 0, W, H, lm };
     const noseRatio = (L) => { const ey = (L[33].y + L[263].y) / 2; return (L[1].y - ey) / (L[152].y - ey); };
     const deg = (y) => Math.round(Math.abs(y) * 180 / Math.PI), GOAL = 0.75; // ~43°: a menos giro la oreja no se ve
+    const tasks = () => { // pasos del registro: hecho / en curso / pendiente
+      const G = deg(GOAL), a = live.A ? deg(live.A.yaw) : 0, b = live.B ? deg(live.B.yaw) : 0, sd = a >= G && b >= G;
+      const T = [['Frente', !!live.front, ''], ['Lado 1', a >= G, a ? `${a}°/${G}°` : ''], ['Lado 2', b >= G, b ? `${b}°/${G}°` : ''], ['Arriba', !!(live.top && live.top.pitch > 0.5), '']];
+      let cur = T.findIndex((t) => !t[1]); if (cur === 1 && b > a && a < G && b >= G) cur = 1;
+      $('rectasks').innerHTML = T.map((t, i) => `<li class="${t[1] ? 'ok' : i === cur ? 'on' : ''}">${t[1] ? '✓ ' : ''}${t[0]}${!t[1] && t[2] ? '<br>' + t[2] : ''}</li>`).join('');
+    };
     const tick = () => {
       if (!live) return;
       ctx.drawImage(v, 0, 0, W, H);
@@ -762,7 +769,7 @@ async function startLive() {
         const sidesDone = live.A && live.B && -live.A.yaw > GOAL && live.B.yaw > GOAL;
         if (sidesDone) { // paso 4: desde arriba (cabeza inclinada hacia abajo, de frente)
           const now = performance.now(); if (!live.sidesAt) { live.sidesAt = now; live.downN = 0; }
-          if (now - live.sidesAt < 2000) { vmsg('✓ Frente y lados. Vuelve a mirar de frente… (no detengas, sigue grabando)'); setTimeout(tick, 60); return; }
+          if (now - live.sidesAt < 2000) { vmsg('✓ Frente y lados. Vuelve a mirar de frente… (sigue grabando)'); tasks(); setTimeout(tick, 60); return; }
           const down = noseRatio(L) > live.ratio0 + 0.08 && Math.abs(yaw) < 0.25 && pitch > 0.35;
           live.downN = down ? live.downN + 1 : 0; // tiene que mantenerse inclinada varios cuadros seguidos, no un salto
           if (down && live.downN >= 4 && pitch > (live.top ? live.top.pitch : 0.42)) live.top = fr();
@@ -770,7 +777,7 @@ async function startLive() {
           const late = now - live.sidesAt > 14000; // si no logra el paso de arriba en 12 s, termina igual con lo que tiene
           if ((live.top && live.top.pitch > 0.5 && live.downN >= 5) || late) { const got = live; stopLive(late && !got.top ? 'Listo (sin la vista desde arriba).' : ''); useFrames(got.front, got.A, got.B, W, H, lm, got.top); return; }
           vmsg(`Último paso, sigue grabando: inclina la cabeza hacia abajo despacio (o sube el teléfono sobre tu frente), mirando de frente y quédate ahí… ${down ? p : 0}° de 29° · termina solo en ${Math.max(0, Math.ceil((14000 - (now - live.sidesAt)) / 1000))} s`);
-          setTimeout(tick, 60); return;
+          tasks(); setTimeout(tick, 60); return;
         }
         if (Math.abs(yaw) < 0.12 && pitch < 0.15) { // frente: la más nítida (no movida) y derecha
           const q = sharpness(ctx, L, W, H) * (1 - Math.abs(yaw) / 0.24);
@@ -791,6 +798,7 @@ async function startLive() {
         if (live.front && live.A && live.B && -live.A.yaw > GOAL && live.B.yaw > GOAL) vmsg('✓ Frente y lados. Último: inclina la cabeza hacia abajo, mirando de frente…');
       } else if (live.sidesAt && performance.now() - live.sidesAt > 14000) { const got = live; stopLive(got.top ? '' : 'Listo (sin la vista desde arriba).'); useFrames(got.front, got.A, got.B, W, H, lm, got.top); return; }
       else if (++live.seen % 10 === 0) vmsg(live.sidesAt ? 'No veo tu cara: no inclines tanto, sigue mirando hacia la cámara.' : 'No veo tu cara: acércate y busca más luz.');
+      if (live) tasks();
       setTimeout(tick, 60);
     };
     tick();
@@ -800,9 +808,11 @@ function stopLive(msg) {
   const v = $('vprev');
   if (live && live.stream) live.stream.getTracks().forEach((t) => t.stop());
   live = null; v.srcObject = null; v.hidden = true; v.style.transform = ''; $('livebtn').textContent = 'Escanear en vivo';
+  $('vidmsg').after(v); $('recov').hidden = true; document.body.style.overflow = '';
   if (msg) vmsg(msg);
 }
 $('livebtn').addEventListener('click', startLive);
+$('recstop').addEventListener('click', () => { if (live) startLive(); else stopLive(); });
 $('meshon').addEventListener('change', () => showView());
 $('vidcam').addEventListener('change', onVideo); $('vidpick').addEventListener('change', onVideo);
 for (const [k, id] of [[0, 'sideA'], [1, 'sideB']]) $(id).addEventListener('click', (e) => {
@@ -989,5 +999,25 @@ $('dl-stl').disabled = false; $('dl-svg').disabled = false; msg('');
 syncSliders(); fromMeasures();
 }
 </script>
+<div id="recov" hidden>
+  <div id="recvid"></div>
+  <div id="recpanel">
+    <p id="recmsg" role="status"></p>
+    <ol id="rectasks"></ol>
+    <button class="btn main" id="recstop" type="button">Detener</button>
+  </div>
+</div>
+<style>
+#recov{position:fixed;inset:0;z-index:100;background:#000;display:flex;flex-direction:column}
+#recvid{flex:1;min-height:0;display:flex}
+#recvid video{width:100%!important;height:100%!important;max-height:none!important;object-fit:cover;border-radius:0!important;margin:0!important}
+#recpanel{background:rgba(255,255,255,.96);padding:14px 16px calc(14px + env(safe-area-inset-bottom));border-radius:16px 16px 0 0}
+#recmsg{font-size:17px;font-weight:700;margin:0 0 10px;min-height:2.6em;line-height:1.3}
+#rectasks{list-style:none;margin:0 0 12px;padding:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+#rectasks li{font-size:13px;text-align:center;padding:8px 4px;border-radius:10px;background:#eef2f0;color:#555}
+#rectasks li.on{background:#0F766E;color:#fff;font-weight:700}
+#rectasks li.ok{background:#d1fae5;color:#065f46;font-weight:700}
+#recstop{width:100%}
+</style>
 </body>
 </html>
