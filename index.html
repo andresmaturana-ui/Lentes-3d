@@ -701,6 +701,50 @@ async function getSegmenter() { // separa piel, pelo y fondo: sirve para encontr
   segmenter = await ImageSegmenter.createFromOptions(fs, { baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite', delegate: 'CPU' }, runningMode: 'IMAGE', outputCategoryMask: true, outputConfidenceMasks: false });
   return segmenter;
 }
+// ---------- triangulación: la profundidad de cada punto, medida desde 2–3 ángulos ----------
+// En una foto girada, la posición horizontal de un punto es u = a·x + b·z + t (a ≈ cos giro, b ≈ sen giro).
+// x viene de la foto de frente (bien medido); ajustamos a, b, t y despejamos z para cada punto visible.
+function solve3(A, y) { // Gauss 3×3
+  const m = A.map((r, i) => [...r, y[i]]);
+  for (let c = 0; c < 3; c++) { let p = c; for (let r = c + 1; r < 3; r++) if (Math.abs(m[r][c]) > Math.abs(m[p][c])) p = r; [m[c], m[p]] = [m[p], m[c]];
+    if (Math.abs(m[c][c]) < 1e-9) return null; for (let r = 0; r < 3; r++) if (r !== c) { const f = m[r][c] / m[c][c]; for (let k = c; k < 4; k++) m[r][k] -= f * m[c][k]; } }
+  return [m[0][3] / m[0][0], m[1][3] / m[1][1], m[2][3] / m[2][2]];
+}
+function triangulate(views, W, H, fe, dFront) {
+  if (!facePts) return null;
+  const F = facePts, n = 468, zs = Array.from({ length: n }, () => []), report = [], f = clamp(fe, 13, 120) * Math.max(W, H) / 34.6;
+  for (const d of views) {
+    if (!d || !d.L) continue;
+    const L = d.L, P2 = (i) => [L[i].x * W, L[i].y * H];
+    const ppm = Math.max(Math.hypot(P2(470)[0] - P2(472)[0], P2(470)[1] - P2(472)[1]), Math.hypot(P2(475)[0] - P2(477)[0], P2(475)[1] - P2(477)[1])) / 11.7;
+    const side = visSide(d), u = (i) => (L[i].x * W - W / 2) / ppm;
+    const vis = []; for (let i = 0; i < n; i++) if (F[i * 3] * side > -12) vis.push(i); // del lado que mira a la cámara (más el centro)
+    // signo del giro en la imagen: ajuste lineal rápido; el ángulo lo da el detector (matriz de la cara)
+    const A = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], y = [0, 0, 0];
+    for (const i of vis) { const r = [F[i * 3], F[i * 3 + 2], 1], v = u(i); for (let a = 0; a < 3; a++) { y[a] += r[a] * v; for (let b = 0; b < 3; b++) A[a][b] += r[a] * r[b]; } }
+    const lin = solve3(A, y), th = Math.abs(d.yaw); if (!lin || th < 0.35) continue;
+    const ca = Math.cos(th), sb = Math.sign(lin[1] || 1) * Math.sin(th);
+    const an = [168, 6, 197, 195, 133, 362].filter((i) => vis.includes(i)); // referencias centrales: mismo z que en el frente
+    const t = an.reduce((acc, i) => acc + u(i) - ca * F[i * 3] - sb * F[i * 3 + 2], 0) / an.length;
+    const z = (i) => (u(i) - ca * F[i * 3] - t) / sb;
+    let e = 0; for (const i of vis) e += (z(i) - F[i * 3 + 2]) ** 2; // diferencia con la profundidad que estimó el detector
+    const fit = [ca, sb];
+    for (const i of vis) zs[i].push(z(i));
+    report.push({ side, deg: Math.round(th * 180 / Math.PI), rms: Math.sqrt(e / vis.length), dist: f / ppm });
+  }
+  if (!report.length) return null;
+  // sólo se aplica si las vistas son coherentes entre sí: misma distancia a la cámara y poca diferencia
+  const ok = report.every((r) => r.rms < 8 && (!dFront || Math.abs(r.dist / dFront - 1) < 0.15));
+  if (!ok) return { report, cnt: 0, applied: false };
+  let cnt = 0, moved = 0;
+  for (let i = 0; i < n; i++) {
+    if (!zs[i].length) continue;
+    const zt = zs[i].reduce((a, b) => a + b, 0) / zs[i].length, z0 = F[i * 3 + 2];
+    if (Math.abs(zt - z0) > 25) continue; // descarta saltos absurdos (punto tapado o mal detectado)
+    F[i * 3 + 2] = z0 * 0.25 + zt * 0.75; moved += Math.abs(zt - z0); cnt++;
+  }
+  return { report, cnt, avgShift: cnt ? moved / cnt : 0, applied: true };
+}
 // qué oreja se ve en una foto de lado: -1 = tu derecha (landmarks 127/234), 1 = tu izquierda (356/454)
 function visSide(d) { const L = d.L; return Math.abs(L[234].x - L[1].x) > Math.abs(L[454].x - L[1].x) ? -1 : 1; }
 // busca dónde se une la oreja a la cabeza (arriba) en una foto de lado
@@ -969,6 +1013,18 @@ function useFrames(front, A, B, W, H, lm, top, got) {
       M.cv = clamp(tc.eyes, 0, 60); M.hc = tc.head; showMeasures(); fromMeasures();
       const cv = $('topC'); cv.width = W; cv.height = H; cv.getContext('2d').putImageData(top.img, 0, 0); $('topFig').hidden = false;
       $('capT').textContent = `Desde arriba (${Math.round(top.pitch * 180 / Math.PI)}°): curvatura en los ojos ${tc.eyes.toFixed(0)}°, de la cabeza ${tc.head.toFixed(0)}°`;
+    }
+    // cruzar vistas: triangular profundidad y revisar coherencia (distancia a la cámara, error del ajuste)
+    const tri = triangulate([A, B], W, H, M.fe, persp ? persp.dist() : 0);
+    if (tri) {
+      faceGroup.traverse((o) => { if (o.geometry) o.geometry.attributes.position.needsUpdate = true; }); setNoseCloud(facePts);
+      const dF = persp ? persp.dist() : 0, ds = tri.report.map((r) => r.dist), warn = [];
+      for (const d of ds) if (dF && Math.abs(d / dF - 1) > 0.2) warn.push(`la distancia a la cámara cambió (${Math.round(dF / 10)} → ${Math.round(d / 10)} cm)`);
+      for (const r of tri.report) if (r.rms > 9) warn.push(`la foto de ${r.deg}° no calza bien con el frente (${r.rms.toFixed(1)} mm de diferencia)`);
+      const dm = (tri.report.reduce((t, r) => t + r.rms, 0) / tri.report.length).toFixed(1), vs = tri.report.map((r) => r.deg + '°').join(', ');
+      M.tri = tri.applied ? `✓ Profundidad triangulada con ${tri.report.length + 1} vistas (frente, ${vs}): ${tri.cnt} puntos medidos desde varios ángulos; difiere ${dm} mm de lo que estimaba una sola foto.`
+        : `No crucé las vistas: no son coherentes entre sí (${[...new Set(warn)].join('; ') || 'diferencia ' + dm + ' mm'}). Uso la profundidad de la foto de frente. Repite el escaneo sin acercar ni alejar el teléfono.`;
+      $('mnote').textContent = M.tri; buildHead(); rebuild();
     }
     autoEars().then(() => { if (got && (got.PA || got.PB)) profiles(got, W, H); });
 }
