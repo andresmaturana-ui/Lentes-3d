@@ -147,6 +147,8 @@ select{font:500 16px Inter,sans-serif;height:44px;border-radius:10px;border:1.5p
 <option value="cateye">Cat-eye</option>
 <option value="camilo">Plantilla Camilo (deportiva envolvente)</option>
 </select>
+<button class="btn" id="suggest" type="button" style="margin-top:8px">✨ Sugerir diseño para mi cara</button>
+<p class="note" id="suggestmsg" style="margin:6px 0 0"></p>
 <div id="sliders"></div>
 <div class="chips" id="colors" aria-label="Color de vista previa"></div>
 </section>
@@ -190,7 +192,9 @@ const SH = { redonda: 2.2, rectangular: 6, aviador: 2.6, cateye: 3.2, camilo: 3.
 // Plantillas: estilo fijo; ancho y puente se siguen ajustando a tu cara
 const TPL = { camilo: { ratio: 0.66, T: 4.5, D: 5.5, wrap: 16, th: 10, splay: 3 } };
 const isCam = () => P.shape === 'camilo';
-const M = { dp: 63, tw: 136, fw: 142, br: 18, cv: 28, ew: 150, ed: 100, ne: 104, cd: 50 };
+const M = { dp: 63, tw: 136, fw: 142, br: 18, cv: 28, ew: 150, ed: 100, ne: 104, cd: 50, sd: null };
+// por lado (-1 = tu derecha, 1 = tu izquierda): nariz→oreja y altura de la oreja sobre la línea de los ojos, en mm
+const sideM = (side) => ({ ne: (M.sd && M.sd[side] && M.sd[side].ne) || M.ne, eh: (M.sd && M.sd[side] && isFinite(M.sd[side].eh)) ? M.sd[side].eh : -2 });
 let persp = null; // anchos crudos de la foto y su profundidad, para recalcular la perspectiva
 let earTyped = false, face = null, view = 'worn', colorIdx = 0;
 const COLORS = [['Negro', '#1b1b1b'], ['Carey', '#7a4a24'], ['Cristal', '#8fc6dc'], ['Menta', '#3fbf83']];
@@ -204,17 +208,24 @@ const SL = [
 const sliders = $('sliders');
 sliders.innerHTML = SL.map(([k, l, mi, ma, st]) => `<div class="sl"><div><label for="s-${k}">${l}</label><b id="v-${k}"></b></div><input id="s-${k}" type="range" min="${mi}" max="${ma}" step="${st}"></div>`).join('');
 function syncSliders() {
+  if (typeof limits === 'function' && P.B) { const lim = limits(); for (const k of Object.keys(lim)) { const el = $('s-' + k); if (el) { el.min = lim[k][0]; el.max = lim[k][1]; } } }
   for (const [k, , , , , u] of SL) { $('s-' + k).value = P[k]; $('v-' + k).textContent = (+P[k]).toFixed(k === 'n' ? 1 : (P[k] % 1 ? 1 : 0)) + (u ? ' ' + u : ''); }
   $('shape').value = P.shape;
+  if (P.Ls) $('v-L').textContent = P.Ls[-1] === P.Ls[1] ? `${P.Ls[1]} mm` : `der ${P.Ls[-1]} · izq ${P.Ls[1]} mm`;
 }
-for (const [k] of SL) $('s-' + k).addEventListener('input', (e) => { P[k] = +e.target.value; syncSliders(); rebuild(); });
+// parámetros del estudio (salen de tus medidas): no se modifican a mano
+sliders.insertAdjacentHTML('afterend', '<p class="note" style="margin-top:6px">🔒 Fijo por tu estudio. Los demás sólo se mueven dentro de los máximos del marco: lo que calza con tu cara y lo que se puede imprimir sin que se rompa. La asimetría de tus orejas la absorbe cada varilla (largo e inclinación propios); el frente queda derecho con tus ojos.</p>');
+const LOCK = { B: 'puente medido', splay: 'según el ancho entre orejas', L: 'según nariz–oreja de cada lado' };
+for (const k of Object.keys(LOCK)) { const el = $('s-' + k); el.disabled = true; el.closest('.sl').classList.add('lock'); el.closest('.sl').querySelector('label').insertAdjacentHTML('beforeend', ` <span class="lk">🔒 ${LOCK[k]}</span>`); }
+for (const [k] of SL) $('s-' + k).addEventListener('input', (e) => { if (LOCK[k]) return; P[k] = +e.target.value; guardDesign(); syncSliders(); rebuild(); });
 $('shape').addEventListener('change', (e) => {
   P.shape = e.target.value; P.n = SH[P.shape];
   const t = TPL[P.shape];
   if (t) { Object.assign(P, { T: t.T, D: t.D, wrap: t.wrap, th: t.th, splay: t.splay }); P.H = clamp(Math.round(P.W * t.ratio), 26, 52); }
   else { Object.assign(P, { T: 3.5, D: 4, th: 5.5 }); P.H = clamp(Math.round(P.W * 0.8), 26, 52); }
-  syncSliders(); rebuild();
+  guardDesign(); syncSliders(); rebuild();
 });
+$('suggest').addEventListener('click', suggestDesign);
 $('colors').innerHTML = COLORS.map(([n, c], i) => `<button type="button" aria-label="${n}" aria-pressed="${i === 0}" style="background:${c}" data-i="${i}"></button>`).join('');
 $('colors').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; colorIdx = +b.dataset.i; for (const x of $('colors').children) x.setAttribute('aria-pressed', x === b); frameMat.color.set(COLORS[colorIdx][1]); frameMat.opacity = colorIdx === 2 ? 0.75 : 1; frameMat.transparent = colorIdx === 2; });
 
@@ -265,8 +276,8 @@ function endGeo(side) {
   g.translate(side * (x0 + len / 2), y, P.D / 2);
   return g;
 }
-function templeGeo() {
-  const L = P.L, s = Math.max(60, L - 36), c = [], top = [], bot = [];
+function templeGeo(Lside) {
+  const L = Lside || P.L, s = Math.max(60, L - 36), c = [], top = [], bot = [];
   for (let i = 0; i <= 40; i++) { const u = s * i / 40; c.push([u, 0]); }
   for (let i = 1; i <= 24; i++) { const t = i / 24, ang = t * 0.9; c.push([s + (L - s) * Math.sin(ang) / Math.sin(0.9), -(L - s) * 0.85 * (1 - Math.cos(ang)) / (1 - Math.cos(0.9))]); }
   for (let i = 0; i < c.length; i++) {
@@ -441,16 +452,61 @@ function buildHead() {
     eg.rotation.y = sx > 0 ? Math.PI / 2 - 0.35 : Math.PI / 2 + 0.35;
     if (sx < 0) eg.scale.z = -1; // oreja izquierda = espejo de la derecha (hacia atrás y hacia afuera)
     eg.rotateZ(-0.26); // la oreja se inclina ~15° hacia atrás
-    eg.position.set(sx * (earX - 2), earY, earZ);
+    const ms = sideM(sx), ez = -6 - ms.ne, ey = ms.eh;
+    eg.position.set(sx * (earX - 2), ey, ez);
     headGroup.add(eg);
     const dot = new THREE.Mesh(new THREE.SphereGeometry(2, 12, 8), new THREE.MeshBasicMaterial({ color: 0xd9480f }));
-    dot.position.set(sx * earX, earY, earZ); headGroup.add(dot);
+    dot.position.set(sx * earX, ey, ez); headGroup.add(dot);
   }
 }
 let frameGroup = new THREE.Group(), printGroup = new THREE.Group();
 scene.add(frameGroup); scene.add(printGroup);
 
+// ergonomía: lo que fija el estudio se recalcula siempre desde tus medidas, cambie lo que cambie el diseño
+function ergo() {
+  P.B = clamp(Math.round(M.br * 2) / 2, 13, 24);
+  const front = P.B + 2 * P.W + 2 * P.T + 10;
+  P.splay = clamp(+(Math.atan(Math.max(0, (M.ew - 4 - front) / 2) / (M.ed + 10)) * 180 / Math.PI).toFixed(1), 0, 15);
+  P.Ls = {}; P.droop = {};
+  for (const side of [-1, 1]) { const m = sideM(side); P.Ls[side] = clamp(Math.round(m.ne + 36), 120, 170); P.droop[side] = Math.atan2(m.eh - templeY(), m.ne + 6); }
+  P.L = Math.round((P.Ls[-1] + P.Ls[1]) / 2);
+}
+// sugerencia estética: reglas clásicas de óptica según las proporciones de la cara (contraste de formas).
+// Sólo toca forma, esquinas y alto; nunca lo que fija el estudio, y siempre dentro de los máximos.
+function suggestDesign() {
+  if (!faceProp) { $('suggestmsg').textContent = 'Primero escanea tu cara o sube una foto de frente.'; return; }
+  const { cheek, jaw, brow, len } = faceProp, r = len / cheek, jr = jaw / cheek, br = brow / cheek;
+  let kind, shape, why, ratio;
+  if (r > 1.45) { kind = 'alargada'; shape = 'aviador'; ratio = 0.9; why = 'una lente más alta acorta visualmente el largo'; }
+  else if (jr > 0.88 && r <= 1.45) { kind = 'cuadrada'; shape = 'redonda'; ratio = 0.85; why = 'las curvas suavizan una mandíbula marcada'; }
+  else if (br > jr + 0.12) { kind = 'de corazón'; shape = 'aviador'; ratio = 0.82; why = 'una montura más ancha abajo equilibra una frente ancha'; }
+  else if (r < 1.25) { kind = 'redonda'; shape = 'rectangular'; ratio = 0.7; why = 'los ángulos dan estructura a una cara redonda'; }
+  else { kind = 'ovalada'; shape = 'rectangular'; ratio = 0.75; why = 'tus proporciones aceptan casi todo; una rectangular suave es la apuesta segura'; }
+  P.shape = shape; P.n = SH[shape]; Object.assign(P, { T: 3.5, D: 4, th: 5.5 }); P.H = P.W * ratio;
+  guardDesign(); syncSliders(); rebuild();
+  $('suggestmsg').textContent = `Tu cara se ve ${kind} (largo/ancho ${r.toFixed(2)}, mandíbula ${Math.round(jr * 100)}% de los pómulos). Sugiero ${$('shape').selectedOptions[0].textContent.toLowerCase()}: ${why}. Es una regla de óptica, no una medida; ajústala a tu gusto. El calce no cambia.`;
+}
+// máximos y mínimos del marco: los deslizadores sólo se mueven dentro de lo que calza y se puede imprimir
+function limits() {
+  const cw = Math.cos(P.wrap * Math.PI / 180 * 0.6);
+  const maxW = Math.min(62, (M.tw + 6) / (2 * cw) - P.B / 2 - P.T - 5);              // ancho total ≤ sienes + 6 mm
+  const minW = Math.max(40, (M.tw - 6) / (2 * cw) - P.B / 2 - P.T - 5, M.dp / 2 - P.B / 2 + 4); // ≥ sienes − 6 mm y el ojo dentro de la lente
+  const h = (v) => Math.round(v * 2) / 2;
+  return {
+    W: [h(Math.min(minW, maxW)), h(maxW)],
+    H: [28, Math.min(52, Math.round(P.W * 1.05))],   // mínimo útil para graduar; máximo para no tocar el pómulo
+    T: [2.5, 6], D: [3.5, 6], th: [4, 14],             // grosores mínimos para que la pieza impresa no se rompa
+    wrap: [0, 22], n: [2, 8],
+  };
+}
+function guardDesign() {
+  const lim = limits();
+  for (const k of Object.keys(lim)) P[k] = clamp(P[k], lim[k][0], lim[k][1]);
+  P.W = Math.floor(P.W * 2) / 2; P.H = Math.round(P.H * 2) / 2;
+}
+let flashT = -1e9; function flash(t) { const el = $('fit'); el.textContent = t; flashT = performance.now(); }
 function rebuild() {
+  ergo();
   for (const g of [frameGroup, printGroup]) { g.traverse((o) => o.geometry && o.geometry.dispose()); scene.remove(g); }
   frameGroup = new THREE.Group(); printGroup = new THREE.Group();
   const front = [];
@@ -460,10 +516,11 @@ function rebuild() {
   // temples attached at the end pieces
   const dx = P.W + P.T * 0.5 + 0.5 + (isCam() ? 2 : 0), w = P.wrap * Math.PI / 180;
   const ax = P.B / 2 + dx * Math.cos(w), az = -dx * Math.sin(w), ay = templeY();
-  for (const side of [-1, 1]) {
-    const g = templeGeo();
+  for (const side of [-1, 1]) { // cada varilla con su largo y su inclinación: corrige la asimetría sin torcer el frente
+    const g = templeGeo(P.Ls[side]);
     g.rotateY(Math.PI / 2); // length → -z, thickness → +x
     if (side < 0) g.translate(-3.5, 0, 0);
+    g.rotateX(P.droop[side]);
     g.applyMatrix4(new THREE.Matrix4().makeRotationY(-side * P.splay * Math.PI / 180));
     g.translate(side * (ax + 5), ay, az);
     frameGroup.add(new THREE.Mesh(g, frameMat));
@@ -472,7 +529,7 @@ function rebuild() {
   for (const g of front) printGroup.add(new THREE.Mesh(g.clone(), frameMat));
   let box = new THREE.Box3().setFromObject(printGroup);
   for (let i = 0; i < 2; i++) {
-    const g = templeGeo();
+    const g = templeGeo(P.Ls[i ? 1 : -1]);
     g.translate(-P.L / 2, box.min.y - 14 - i * 34, 0);
     printGroup.add(new THREE.Mesh(g, frameMat));
   }
@@ -499,7 +556,7 @@ function fitOrtho() {
 }
 function updateFit() {
   const total = 2 * (P.B / 2 + P.W + P.T + 5) * Math.cos(P.wrap * Math.PI / 180 * 0.6);
-  const d = total - M.tw, el = $('fit');
+  const d = total - M.tw, el = $('fit'); if (performance.now() - flashT < 2500) return;
   el.textContent = Math.abs(d) <= 4 ? `Ajuste bueno · ${total.toFixed(0)} mm de ancho` : d > 0 ? `Ancha: sobra ${d.toFixed(0)} mm` : `Estrecha: faltan ${(-d).toFixed(0)} mm`;
 }
 function setView(v) {
@@ -516,15 +573,13 @@ renderer.setAnimationLoop(() => { ctl.update(); renderer.render(scene, view === 
 // ---------- measurements → parameters ----------
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 function fromMeasures() {
-  P.B = clamp(Math.round(M.br * 2) / 2, 14, 22);
+  P.B = clamp(Math.round(M.br * 2) / 2, 13, 24);
   P.W = clamp(Math.round(M.tw - P.B - 2 * P.T - 10) / 2, 40, 62);
   const tp = TPL[P.shape];
   P.H = clamp(Math.round(P.W * (tp ? tp.ratio : 0.8)), 26, 52);
   P.wrap = tp ? tp.wrap : clamp(Math.round(M.cv / 4), 0, 12);
   // varilla: recta hasta la oreja (ojo→oreja + 12 mm de separación lente-ojo − 2 mm de bisagra), luego 36 mm de curva
-  P.L = clamp(Math.round(M.ne + 36), 120, 165); // recta: del puente nasal a la oreja; luego la curva
-  const front = P.B + 2 * P.W + 2 * P.T + 10;
-  P.splay = clamp(+(Math.atan(Math.max(0, (M.ew - 4 - front) / 2) / (M.ed + 10)) * 180 / Math.PI).toFixed(1), 0, 15);
+  ergo(); guardDesign();
   $('m-wr').value = P.wrap;
   syncSliders(); rebuild(); buildHead();
 }
@@ -544,7 +599,7 @@ $('apply').addEventListener('click', () => {
   fromMeasures();
 });
 $('sample').addEventListener('click', () => {
-  Object.assign(M, { dp: 63, tw: 136, fw: 142, br: 18, cv: 28, ew: 150, ed: 100, ne: 104 }); face = null; faceGroup.clear(); faceKind = '';
+  Object.assign(M, { sd: null, dp: 63, tw: 136, fw: 142, br: 18, cv: 28, ew: 150, ed: 100, ne: 104 }); face = null; faceGroup.clear(); faceKind = '';
   if (photoPlane) { scene.remove(photoPlane); photoPlane = null; } roll = 0; document.querySelector('.seg button[data-v=photo]').disabled = true; if (view === 'photo') setView('worn'); $('photo').style.display = 'none';
   showMeasures(); $('mnote').textContent = 'Valores de ejemplo. Toma una foto para usar los tuyos.'; setStatus('Usando medidas de ejemplo.'); fromMeasures();
 });
@@ -569,6 +624,8 @@ async function getSegmenter() { // separa piel, pelo y fondo: sirve para encontr
   segmenter = await ImageSegmenter.createFromOptions(fs, { baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite', delegate: 'CPU' }, runningMode: 'IMAGE', outputCategoryMask: true, outputConfidenceMasks: false });
   return segmenter;
 }
+// qué oreja se ve en una foto de lado: -1 = tu derecha (landmarks 127/234), 1 = tu izquierda (356/454)
+function visSide(d) { const L = d.L; return Math.abs(L[234].x - L[1].x) > Math.abs(L[454].x - L[1].x) ? -1 : 1; }
 // busca dónde se une la oreja a la cabeza (arriba) en una foto de lado
 async function detectEar(d) {
   const L = d.L, W = d.W, H = d.H, P = (i) => [L[i].x * W, L[i].y * H];
@@ -641,7 +698,10 @@ function applyPersp() {
   const D = clamp(M.cd, 20, 120) * 10, k = (z) => (D + Math.max(0, z)) / D;
   M.tw = persp.tw * k(persp.ztw); M.fw = persp.fw * k(persp.zfw);
 }
-function analyze(L, c, ctx, tess) {
+let faceProp = null;
+function analyze(L, c, ctx, tess) { M.sd = null;
+  { const d = (i, j) => Math.hypot((L[i].x - L[j].x) * c.width, (L[i].y - L[j].y) * c.height);
+    faceProp = { cheek: d(234, 454), jaw: d(172, 397), brow: d(54, 284), len: d(10, 152) }; }
   const w = c.width, h = c.height;
   const clean = document.createElement('canvas'); clean.width = w; clean.height = h; clean.getContext('2d').drawImage(c, 0, 0);
   const p = (i) => [L[i].x * w, L[i].y * h, L[i].z * w];
@@ -923,12 +983,20 @@ function earsFromVideo() {
     const th = Math.abs(d.yaw), sn = Math.max(Math.sin(th), 0.5), cs = Math.cos(th);
     const corner = dist(P(33), d.ear) < dist(P(263), d.ear) ? P(33) : P(263);
     const fwd = (pt, lat) => (Math.abs(pt[0] - d.ear[0]) / ppm - lat * cs) / sn;
-    return { ed: fwd(corner, Math.max(10, M.ew / 2 - (M.dp / 2 + 14))), ne: fwd(P(168), M.ew / 2) };
+    const eh = (corner[1] - d.ear[1]) / ppm; // altura de la oreja sobre la línea de los ojos (+ arriba)
+    return { ed: fwd(corner, Math.max(10, M.ew / 2 - (M.dp / 2 + 14))), ne: fwd(P(168), M.ew / 2), eh, side: visSide(d) };
   });
   const eds = res.map((r) => r.ed);
   M.ed = clamp((res[0].ed + res[1].ed) / 2, 60, 130); M.ne = clamp((res[0].ne + res[1].ne) / 2, 75, 140); earTyped = true;
+  M.sd = {}; for (const r of res) M.sd[r.side] = { ne: clamp(r.ne, 75, 140), eh: clamp(r.eh, -25, 20) };
+  let asym = '';
+  if (M.sd[-1] && M.sd[1]) { // una diferencia enorme entre lados no es anatomía: es un punto mal puesto
+    const dn = Math.abs(M.sd[-1].ne - M.sd[1].ne), dh = Math.abs(M.sd[-1].eh - M.sd[1].eh);
+    if (dn > 15 || dh > 12) { asym = ` Ojo: entre un lado y otro hay ${dn.toFixed(0)} mm de diferencia de largo y ${dh.toFixed(0)} mm de altura; eso no es normal, seguro un punto quedó mal. Uso el promedio hasta que los corrijas.`; M.sd = null; }
+    else asym = ` Asimetría medida: ${dn.toFixed(0)} mm de largo y ${dh.toFixed(0)} mm de altura entre orejas; cada varilla la corrige.`;
+  } else M.sd = null;
   showMeasures(); fromMeasures();
-  vmsg(`Nariz a oreja: ${res[0].ne.toFixed(0)} y ${res[1].ne.toFixed(0)} mm (uso ${M.ne.toFixed(0)}); ojo a oreja ${M.ed.toFixed(0)} mm. Varillas ajustadas. El ancho entre orejas sale de la foto de frente; corrígelo si lo mediste.`);
+  vmsg(`Nariz a oreja: ${res[0].ne.toFixed(0)} y ${res[1].ne.toFixed(0)} mm (uso ${M.ne.toFixed(0)}); ojo a oreja ${M.ed.toFixed(0)} mm. Varillas ajustadas.${asym} El ancho entre orejas sale de la foto de frente; corrígelo si lo mediste.`);
 }
 
 // ---------- 3D scan import + point picking ----------
@@ -1045,6 +1113,7 @@ function finishScan() {
   M.ew = eR.distanceTo(eL);
   M.ed = Math.max(60, pm.clone().sub(em).dot(F) - 8);
   M.ne = Math.max(70, br.clone().sub(em).dot(F));
+  M.sd = { '-1': { ne: Math.max(70, br.clone().sub(eR).dot(F)), eh: eR.clone().sub(pm).dot(Y) }, '1': { ne: Math.max(70, br.clone().sub(eL).dot(F)), eh: eL.clone().sub(pm).dot(Y) } };
   M.fw = M.ew - 6; M.tw = Math.min(M.tw, M.ew - 10);
   earTyped = true;
   // alinear el escaneo con la montura: pupilas en el origen, mirando a +z, ojos 14 mm detrás del frente
@@ -1110,6 +1179,8 @@ syncSliders(); fromMeasures();
 #rectasks li.on{background:#0F766E;color:#fff;font-weight:700}
 #rectasks li.ok{background:#d1fae5;color:#065f46;font-weight:700}
 
+.sl.lock input{opacity:.45}
+.lk{font-size:11px;color:#0F766E;font-weight:600;white-space:nowrap}
 </style>
 </body>
 </html>
