@@ -293,6 +293,28 @@ const frameMat = new THREE.MeshStandardMaterial({ color: COLORS[0][1], roughness
 const faceGroup = new THREE.Group(); scene.add(faceGroup);
 const ortho = new THREE.OrthographicCamera(-80, 80, 60, -60, 1, 2000); ortho.position.set(0, 0, 500);
 let photoPlane = null, roll = 0;
+// cabeza completa aproximada (para foto/cámara): elipsoide a tu medida + orejas
+const headGroup = new THREE.Group(); scene.add(headGroup);
+const headMat = new THREE.MeshStandardMaterial({ color: 0xc9b2a2, roughness: 0.85, transparent: true, opacity: 0.55, depthWrite: false });
+const earMat = new THREE.MeshStandardMaterial({ color: 0xb8907a, roughness: 0.8 });
+let faceKind = '';
+function buildHead() {
+  headGroup.traverse((o) => o.geometry && o.geometry.dispose()); headGroup.clear();
+  if (faceKind !== 'photo') return;
+  const earZ = -14 - 8 - M.ed, earX = M.ew / 2, earY = -4;
+  const front = -10, back = earZ - (front - earZ) * 0.95;
+  const g = new THREE.SphereGeometry(1, 48, 32);
+  const head = new THREE.Mesh(g, headMat);
+  head.scale.set(earX + 3, 118, (front - back) / 2); head.position.set(0, 8, (front + back) / 2);
+  headGroup.add(head);
+  for (const sx of [-1, 1]) { // oreja: óvalo plano, unión arriba en el punto medido
+    const ear = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 16), earMat);
+    ear.scale.set(5, 30, 16); ear.position.set(sx * (earX + 4), earY - 26, earZ - 6); ear.rotation.y = sx * 0.25;
+    headGroup.add(ear);
+    const dot = new THREE.Mesh(new THREE.SphereGeometry(2, 12, 8), new THREE.MeshBasicMaterial({ color: 0xd9480f }));
+    dot.position.set(sx * earX, earY, earZ); headGroup.add(dot);
+  }
+}
 let frameGroup = new THREE.Group(), printGroup = new THREE.Group();
 scene.add(frameGroup); scene.add(printGroup);
 
@@ -329,7 +351,7 @@ function rebuild() {
   updateFit();
 }
 function showView() {
-  frameGroup.visible = view !== 'print' && view !== 'scan'; faceGroup.visible = view === 'worn' && !!face; printGroup.visible = view === 'print';
+  frameGroup.visible = view !== 'print' && view !== 'scan'; faceGroup.visible = view === 'worn' && !!face; headGroup.visible = view === 'worn'; printGroup.visible = view === 'print';
   scanRoot.visible = view === 'scan';
   if (photoPlane) photoPlane.visible = view === 'photo';
   frameGroup.rotation.z = view === 'photo' ? roll : 0;
@@ -371,7 +393,7 @@ function fromMeasures() {
   const front = P.B + 2 * P.W + 2 * P.T + 10;
   P.splay = clamp(+(Math.atan(Math.max(0, (M.ew - 4 - front) / 2) / (M.ed + 10)) * 180 / Math.PI).toFixed(1), 0, 15);
   $('m-wr').value = P.wrap;
-  syncSliders(); rebuild();
+  syncSliders(); rebuild(); buildHead();
 }
 function showMeasures() { $('m-dp').value = M.dp.toFixed(1); $('m-tw').value = M.tw.toFixed(1); $('m-fw').value = M.fw.toFixed(1); $('m-br').value = M.br.toFixed(1); $('m-cv').value = Math.round(M.cv); $('m-ew').value = Math.round(M.ew); $('m-ed').value = Math.round(M.ed); }
 for (const id of ['m-ew', 'm-ed']) $(id).addEventListener('input', () => { earTyped = true; });
@@ -389,7 +411,7 @@ $('apply').addEventListener('click', () => {
   fromMeasures();
 });
 $('sample').addEventListener('click', () => {
-  Object.assign(M, { dp: 63, tw: 136, fw: 142, br: 18, cv: 28, ew: 150, ed: 100 }); face = null; faceGroup.clear();
+  Object.assign(M, { dp: 63, tw: 136, fw: 142, br: 18, cv: 28, ew: 150, ed: 100 }); face = null; faceGroup.clear(); faceKind = '';
   if (photoPlane) { scene.remove(photoPlane); photoPlane = null; } roll = 0; document.querySelector('.seg button[data-v=photo]').disabled = true; if (view === 'photo') setView('worn'); $('photo').style.display = 'none';
   showMeasures(); $('mnote').textContent = 'Valores de ejemplo. Toma una foto para usar los tuyos.'; setStatus('Usando medidas de ejemplo.'); fromMeasures();
 });
@@ -465,7 +487,7 @@ function analyze(L, c, ctx, tess) {
   const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   if (tess && tess.length) { const idx = []; for (const e of tess) idx.push(e.start, e.end); geo.setIndex(idx); faceGroup.add(new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0x2b5c45, transparent: true, opacity: 0.45 }))); }
   else faceGroup.add(new THREE.Points(geo, new THREE.PointsMaterial({ color: 0x2b5c45, size: 1.2 })));
-  face = true;
+  face = true; faceKind = 'photo';
   // photo plane for try-on: image in mm, irises' midpoint at the origin
   if (photoPlane) { scene.remove(photoPlane); photoPlane.geometry.dispose(); photoPlane.material.map.dispose(); photoPlane.material.dispose(); }
   const tex = new THREE.CanvasTexture(clean); tex.colorSpace = THREE.SRGBColorSpace;
@@ -738,7 +760,7 @@ function finishScan() {
   const basis = new THREE.Matrix4().makeBasis(X, Y, F).transpose();
   const mtx = new THREE.Matrix4().makeTranslation(0, 0, -14).multiply(basis).multiply(new THREE.Matrix4().makeTranslation(-pm.x, -pm.y, -pm.z));
   const g = scanMesh.geometry.clone(); g.applyMatrix4(mtx); g.computeVertexNormals();
-  faceGroup.clear(); faceGroup.add(new THREE.Mesh(g, scanMesh.material)); face = true;
+  faceGroup.clear(); faceGroup.add(new THREE.Mesh(g, scanMesh.material)); face = true; faceKind = 'scan';
   if (scanCloud) { const cg = scanCloud.geometry.clone(); cg.applyMatrix4(mtx); faceGroup.add(new THREE.Points(cg, scanCloud.material)); }
   if (photoPlane) { scene.remove(photoPlane); photoPlane = null; document.querySelector('.seg button[data-v=photo]').disabled = true; }
   roll = 0;
