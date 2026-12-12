@@ -97,6 +97,8 @@ select{font:500 16px Inter,sans-serif;height:44px;border-radius:10px;border:1.5p
 <div id="sides" hidden style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:8px">
 <figure style="margin:0"><canvas id="sideA" style="width:100%;border-radius:10px;touch-action:manipulation" aria-label="Foto de un lado: toca la oreja"></canvas><figcaption class="note" id="capA">Lado 1: toca donde la oreja se une a la cabeza, arriba</figcaption></figure>
 <figure style="margin:0"><canvas id="sideB" style="width:100%;border-radius:10px;touch-action:manipulation" aria-label="Foto del otro lado: toca la oreja"></canvas><figcaption class="note" id="capB">Lado 2: toca donde la oreja se une a la cabeza, arriba</figcaption></figure>
+<figure style="margin:0" id="profFigA" hidden><canvas id="profA" style="width:100%;border-radius:10px"></canvas><figcaption class="note" id="capPA">Perfil 1</figcaption></figure>
+<figure style="margin:0" id="profFigB" hidden><canvas id="profB" style="width:100%;border-radius:10px"></canvas><figcaption class="note" id="capPB">Perfil 2</figcaption></figure>
 <figure style="margin:0" id="topFig" hidden><canvas id="topC" style="width:100%;border-radius:10px"></canvas><figcaption class="note" id="capT">Desde arriba</figcaption></figure>
 </div>
 </section>
@@ -377,7 +379,7 @@ const headGroup = new THREE.Group(); scene.add(headGroup);
 // color = qué tan real es: piel cálida = medido de tu cara; gris = estimado (forma estándar ajustada a tus medidas)
 const headMat = new THREE.MeshStandardMaterial({ color: 0xd9dcdf, roughness: 0.85, transparent: true, opacity: 0.9, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
 const headMatV = headMat.clone(); headMatV.color.set(0xffffff); headMatV.vertexColors = true;
-const C_EST = [0.85, 0.86, 0.875], C_MEAS = [0.93, 0.78, 0.66];
+const C_EST = [0.85, 0.86, 0.875], C_MEAS = [0.93, 0.78, 0.66], C_PROF = [0.86, 0.8, 0.7]; // perfil medido por silueta (con pelo)
 const headLine = new THREE.LineBasicMaterial({ color: 0x2b5c45, transparent: true, opacity: 0.12 });
 const meshOf = (g, wire) => { const o = new THREE.Group(); o.add(new THREE.Mesh(g, g.getAttribute('color') ? headMatV : headMat)); o.add(new THREE.LineSegments(wire ? new THREE.WireframeGeometry(g) : new THREE.EdgesGeometry(g, 22), headLine)); return o; };
 // contorno de oreja (mm). Origen: unión de arriba (donde apoya la varilla); u = hacia atrás, v = hacia arriba
@@ -398,13 +400,13 @@ function earGeo() {
   const lobe = new THREE.SphereGeometry(7, 20, 14); lobe.scale(1, 1.1, 0.45); lobe.translate(9, -55, 0.5);
   return [ring, back, anti, crus, tragus, lobe];
 }
-function skullGeo(rx, up, down, rzF, rzB) {
+function skullGeo(rx, up, down, rzF, rzB, keepLow) {
   // esfera deformada con transiciones suaves: frente, cara aplanada (ahí va tu malla), nuca y base hacia el cuello
   const ss = (t) => { t = Math.min(1, Math.max(0, t)); return t * t * (3 - 2 * t); };
   const g = new THREE.SphereGeometry(1, 96, 72), p = g.getAttribute('position'), v = new THREE.Vector3();
   for (let i = 0; i < p.count; i++) {
     v.fromBufferAttribute(p, i);
-    const { x, y, z } = v, low = ss((-y - 0.3) / 0.6);
+    const { x, y, z } = v, low = keepLow ? 0 : ss((-y - 0.3) / 0.6); // con cara medida no se angosta abajo: ahí empalma con mandíbula y cuello
     const Y = y * (y > 0 ? up : down);
     const X = x * rx * (1 - 0.08 * y * y) * (1 - 0.38 * low);
     let Z = z * (z > 0 ? rzF : rzB);
@@ -438,8 +440,8 @@ function conformToFace(g, ox, oy, oz) {
     if (z < oz || y < chinY) continue; // sólo la mitad delantera, sobre el mentón
     const inn = inside(x, y), d = inn ? 0 : edgeDist(x, y), w = inn ? 1 : Math.max(0, 1 - d / 22);
     if (w <= 0) continue;
-    if (!inn && Math.abs(zAt(x, y) - z) > 30) continue; // a los lados no estira la malla
-    const fz = zAt(x, y) - 0.6, ws = w * w * (3 - 2 * w);
+    const fz0 = zAt(x, y), wd = inn ? 1 : clamp(1 - (Math.abs(fz0 - z) - 15) / 25, 0, 1); // a los lados se desvanece suave (sin agujeros)
+    const fz = fz0 - 0.6, w2 = w * wd, ws = w2 * w2 * (3 - 2 * w2);
     p.setZ(i, (z + (fz - z) * ws) - oz);
     if (inn) col.set(C_MEAS, i * 3); else for (let j = 0; j < 3; j++) col[i * 3 + j] = C_EST[j] + (C_MEAS[j] - C_EST[j]) * ws * 0.5;
   }
@@ -497,7 +499,22 @@ function buildHead() {
   const earZ = -6 - M.ne, earX = M.ew / 2, earY = -2;
   const cz = earZ + 10, rzF = (-10 - cz) / 0.82, rzB = cz - (earZ - 95), cy = 8;
   const chinY = facePts ? facePts[152 * 3 + 1] : -80;
-  const sg = skullGeo(earX + 1, 118, facePts ? cy - chinY + 4 : 120, rzF, rzB); conformToFace(sg, 0, cy, cz);
+  const up = M.prof ? clamp(M.prof.top - cy, 80, 160) : 118; // altura medida de perfil (con pelo)
+  const sg = skullGeo(earX + 1, up, facePts ? cy - chinY + 4 : 120, rzF, rzB, !!facePts); conformToFace(sg, 0, cy, cz);
+  if (M.prof && facePts) { // nuca: la curva real de tu perfil en la línea media; los lados la siguen
+    const sp = sg.getAttribute('position'), z0 = facePts[168 * 3 + 2], B = M.prof.back, bin = (y) => Math.round(y / 4);
+    const zb = (y) => { let lo = null, hi = null; for (const q of B) { if (q[0] <= y && (!lo || q[0] > lo[0])) lo = q; if (q[0] >= y && (!hi || q[0] < hi[0])) hi = q; } const q = lo && hi ? (hi[0] === lo[0] ? lo[1] : lo[1] + (hi[1] - lo[1]) * (y - lo[0]) / (hi[0] - lo[0])) : (lo || hi)[1]; return z0 - q; };
+    const yMin = Math.min(...B.map((q) => q[0])), yMax = Math.max(...B.map((q) => q[0])), mid = new Map();
+    for (let i = 0; i < sp.count; i++) { const y = sp.getY(i) + cy, z = sp.getZ(i) + cz; if (z >= cz || Math.abs(sp.getX(i)) > 10) continue; const k = bin(y); mid.set(k, Math.min(mid.get(k) ?? 1e9, z)); }
+    let col = sg.getAttribute('color'); if (!col) { col = new THREE.BufferAttribute(new Float32Array(sp.count * 3), 3); for (let i = 0; i < sp.count; i++) col.setXYZ(i, ...C_EST); sg.setAttribute('color', col); }
+    for (let i = 0; i < sp.count; i++) {
+      const y = sp.getY(i) + cy, z = sp.getZ(i) + cz; if (z >= cz || y < yMin || y > yMax) continue;
+      const m = mid.get(bin(y)); if (m === undefined || m >= cz - 5) continue;
+      const k = clamp((zb(y) - cz) / (m - cz), 0.6, 1.6); sp.setZ(i, (z - cz) * k);
+      const w = Math.max(0, 1 - Math.abs(sp.getX(i)) / (earX * 0.8)); col.setXYZ(i, ...C_EST.map((c, j) => c + (C_PROF[j] - c) * w));
+    }
+    col.needsUpdate = true; sg.computeVertexNormals();
+  }
   if (facePts) { // debajo de la nuca el cráneo se mete dentro del cuello (no asoma por detrás)
     const sp = sg.getAttribute('position');
     for (let i = 0; i < sp.count; i++) { const y = sp.getY(i) + cy, z = sp.getZ(i); if (y > -48 || z > 10) continue; const k = 1 - 0.4 * Math.min(1, (-48 - y) / 25); sp.setX(i, sp.getX(i) * k); sp.setZ(i, z * k); }
@@ -610,7 +627,7 @@ function showView() {
   if (photoPlane) photoPlane.visible = view === 'photo';
   frameGroup.rotation.z = view === 'photo' ? roll : 0;
   ctl.enabled = view !== 'photo'; $('meshlbl').hidden = view !== 'photo';
-  document.getElementById('hint').textContent = view === 'photo' ? 'Mueve los deslizadores y mira cómo cambian en tu cara' : view === 'worn' && faceKind === 'photo' ? 'Color piel: tu cara, medida · gris: estimado (cráneo, cuello y forma de las orejas; sólo su posición y separación salen de tus medidas) · punto rojo: donde apoya la varilla. Arrastra para girar.' : 'Arrastra para girar · pellizca o usa la rueda para acercar';
+  document.getElementById('hint').textContent = view === 'photo' ? 'Mueve los deslizadores y mira cómo cambian en tu cara' : view === 'worn' && faceKind === 'photo' ? (M.prof ? 'Beige: contorno de perfil medido (incluye pelo) · ' : '') + 'Color piel: tu cara, medida · gris: estimado (cráneo, cuello y forma de las orejas; sólo su posición y separación salen de tus medidas) · punto rojo: donde apoya la varilla. Arrastra para girar.' : 'Arrastra para girar · pellizca o usa la rueda para acercar';
 }
 function fitOrtho() {
   const w = canvas.clientWidth || 1, h = canvas.clientHeight || 1, half = Math.max(M.fw * 0.62, 70);
@@ -722,6 +739,62 @@ async function detectEar(d) {
     return { pt: [cx + sg * (front + 0.02 * s), prof[k0].y + 0.03 * s], auto: true };
   } catch (e) { console.warn('segmenter', e); return { pt: guess, auto: false }; }
 }
+// ---------- perfil (90°): silueta real de la cabeza, con el pelo separado ----------
+// Escala y altura de los ojos: del último cuadro en que se vio la cara de ese lado (supone que no cambiaste de distancia).
+async function profileMeasure(frames, ref, W, H) {
+  const seg = await getSegmenter(), L = ref.L, P2 = (i) => [L[i].x * W, L[i].y * H];
+  const ppm = Math.max(Math.hypot(...[0, 1].map((k) => P2(470)[k] - P2(472)[k])), Math.hypot(...[0, 1].map((k) => P2(475)[k] - P2(477)[k]))) / 11.7;
+  const eyeRow = Math.round((P2(33)[1] + P2(263)[1]) / 2), side = visSide(ref);
+  const nose = P2(1), cont = side < 0 ? P2(234) : P2(454), fdir = Math.sign(nose[0] - cont[0]) || 1; // hacia dónde mira la cara en la foto
+  let best = null;
+  for (const f of frames) {
+    const c = document.createElement('canvas'); c.width = W; c.height = H; c.getContext('2d').putImageData(f.img, 0, 0);
+    const r = seg.segment(c), cm = r.categoryMask, mw = cm.width, mh = cm.height, mk = cm.getAsUint8Array().slice(); r.close && r.close();
+    const at = (x, y) => mk[Math.min(mh - 1, Math.round(y * mh / H)) * mw + Math.min(mw - 1, Math.round(x * mw / W))];
+    const head = (v) => v === 1 || v === 3; // 1 = pelo, 3 = piel de la cara
+    const row = (y) => { let a = -1, b = -1; for (let x = 0; x < W; x++) if (head(at(x, y))) { if (a < 0) a = x; b = x; } return [a, b]; };
+    const [a, b] = row(eyeRow); if (a < 0) continue;
+    const ext = b - a; if (!best || ext > best.ext) best = { ext, at, c, f };
+  }
+  if (!best) return null;
+  const { at, c } = best, head = (v) => v === 1 || v === 3;
+  const row = (y) => { let a = -1, b = -1, sa = -1, sb = -1; for (let x = 0; x < W; x++) { const v = at(x, y); if (head(v)) { if (a < 0) a = x; b = x; } if (v === 3) { if (sa < 0) sa = x; sb = x; } } return { a, b, sa, sb }; };
+  const e = row(eyeRow), x0 = fdir > 0 ? e.b : e.a; // frente (a la altura de los ojos)
+  let top = eyeRow; while (top > 0 && row(top - 1).a >= 0) top--;
+  const back = []; // distancia frente→nuca (mm) cada 4 mm de altura, con pelo
+  for (let y = top; y < Math.min(H, eyeRow + 60 * ppm); y += Math.max(1, Math.round(4 * ppm))) {
+    const q = row(y); if (q.a < 0) continue; const bx = fdir > 0 ? q.a : q.b;
+    back.push([(eyeRow - y) / ppm, Math.abs(x0 - bx) / ppm]);
+  }
+  // dibujo: pelo en café, piel en naranjo, contorno de la cabeza en verde
+  const ctx = c.getContext('2d'), img = ctx.getImageData(0, 0, W, H), d = img.data;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const v = at(x, y), i = (y * W + x) * 4;
+    if (v === 1) { d[i] = d[i] * 0.45 + 120 * 0.55; d[i + 1] = d[i + 1] * 0.45 + 70 * 0.55; d[i + 2] = d[i + 2] * 0.45 + 30 * 0.55; }
+    else if (v === 3) { d[i] = d[i] * 0.6 + 240 * 0.4; d[i + 1] = d[i + 1] * 0.6 + 150 * 0.4; d[i + 2] = d[i + 2] * 0.6 + 80 * 0.4; } }
+  ctx.putImageData(img, 0, 0); ctx.strokeStyle = '#0F766E'; ctx.lineWidth = Math.max(2, W / 250);
+  ctx.beginPath(); ctx.moveTo(0, eyeRow); ctx.lineTo(W, eyeRow); ctx.stroke();
+  const len = Math.abs((fdir > 0 ? e.a : e.b) - x0) / ppm, hairTop = (eyeRow - top) / ppm;
+  return { len, top: hairTop, back, canvas: c };
+}
+async function profiles(got, W, H) {
+  const res = [];
+  for (const [k, ref, fig, cv, cap] of [['PA', got.A0 || got.A, 'profFigA', 'profA', 'capPA'], ['PB', got.B0 || got.B, 'profFigB', 'profB', 'capPB']]) {
+    if (!got[k] || !ref) continue;
+    vmsg('Midiendo tu perfil (cabeza y pelo)…');
+    const p = await profileMeasure(got[k], ref, W, H); if (!p) continue;
+    const el = $(cv); el.width = W; el.height = H; el.getContext('2d').drawImage(p.canvas, 0, 0); $(fig).hidden = false;
+    $(cap).textContent = `Perfil: frente a nuca ${p.len.toFixed(0)} mm, de los ojos a lo más alto ${p.top.toFixed(0)} mm (con pelo). Café = pelo, naranjo = piel.`;
+    res.push(p);
+  }
+  if (!res.length) return;
+  const avg = (f) => res.reduce((t, p) => t + f(p), 0) / res.length;
+  M.prof = { len: avg((p) => p.len), top: avg((p) => p.top), back: res[0].back };
+  if (res.length > 1) { // promedio de las dos curvas por altura
+    const b2 = res[1].back; M.prof.back = res[0].back.map(([y, z]) => { let n = b2.reduce((m, q) => Math.abs(q[0] - y) < Math.abs(m[0] - y) ? q : m, b2[0]); return [y, Math.abs(n[0] - y) < 5 ? (z + n[1]) / 2 : z]; });
+  }
+  vmsg(`Perfil medido: largo de cabeza ${M.prof.len.toFixed(0)} mm y altura ${M.prof.top.toFixed(0)} mm sobre los ojos, incluyendo el pelo.`);
+  buildHead();
+}
 function drawEar(k) {
   const d = sideData[k], cv = $(k ? 'sideB' : 'sideA'), ctx = cv.getContext('2d'); ctx.putImageData(d.img, 0, 0);
   if (!d.ear) return; const [x, y] = d.ear;
@@ -770,7 +843,7 @@ function applyPersp() {
   if (facePts && faceKind === 'photo') { facePts.set(pos); setNoseCloud(facePts); faceGroup.traverse((o) => { if (o.geometry) o.geometry.attributes.position.needsUpdate = true; }); }
 }
 let faceProp = null;
-function analyze(L, c, ctx, tess) { M.sd = null;
+function analyze(L, c, ctx, tess) { M.sd = null; M.prof = null;
   { const d = (i, j) => Math.hypot((L[i].x - L[j].x) * c.width, (L[i].y - L[j].y) * c.height);
     faceProp = { cheek: d(234, 454), jaw: d(172, 397), brow: d(54, 284), len: d(10, 152) }; }
   const w = c.width, h = c.height;
@@ -884,7 +957,7 @@ function topCurvature(t, W, H) {
   const ang = (a, b) => Math.atan2(Math.max(0, P(a)[1] - P(b)[1]) / ppm / sn, Math.abs(P(a)[0] - P(b)[0]) / ppm) * 180 / Math.PI;
   return { eyes: (ang(133, 33) + ang(362, 263)) / 2, head: (ang(168, 127) + ang(168, 356)) / 2 };
 }
-function useFrames(front, A, B, W, H, lm, top) {
+function useFrames(front, A, B, W, H, lm, top, got) {
     // foto de frente → medidas de siempre
     const pc = $('photo'); pc.width = W; pc.height = H; const pctx = pc.getContext('2d'); pctx.putImageData(front.img, 0, 0); pc.style.display = 'block';
     analyze(front.L, pc, pctx, lm.TESS);
@@ -903,7 +976,7 @@ function useFrames(front, A, B, W, H, lm, top) {
       const cv = $('topC'); cv.width = W; cv.height = H; cv.getContext('2d').putImageData(top.img, 0, 0); $('topFig').hidden = false;
       $('capT').textContent = `Desde arriba (${Math.round(top.pitch * 180 / Math.PI)}°): curvatura en los ojos ${tc.eyes.toFixed(0)}°, de la cabeza ${tc.head.toFixed(0)}°`;
     }
-    autoEars();
+    autoEars().then(() => { if (got && (got.PA || got.PB)) profiles(got, W, H); });
 }
 
 // ---------- cámara en vivo: guía y captura automática ----------
@@ -948,7 +1021,7 @@ async function startLive() {
   if (live) { // si ya tiene frente y lados, usa lo capturado aunque falte el paso desde arriba
     const got = live; stopLive('Escaneo detenido.');
     const A = got.A || got.A0, B = got.B || got.B0;
-    if (got.front && A && B && got.W && got.lm) useFrames(got.front, A, B, got.W, got.H, got.lm, got.top);
+    if (got.front && A && B && got.W && got.lm) useFrames(got.front, A, B, got.W, got.H, got.lm, got.top, got);
     else if (got.front) vmsg('Escaneo detenido: faltó girar más hacia un lado (o tu oreja no cabía en la imagen).');
     return;
   }
@@ -971,7 +1044,8 @@ async function startLive() {
     const deg = (y) => Math.round(Math.abs(y) * 180 / Math.PI), GOAL = 0.75; // ~43°: a menos giro la oreja no se ve
     const tasks = () => { // pasos del registro: hecho / en curso / pendiente
       const G = deg(GOAL), a = live.A ? deg(live.A.yaw) : 0, b = live.B ? deg(live.B.yaw) : 0, sd = a >= G && b >= G;
-      const T = [['Frente', !!live.front, ''], ['Lado 1', a >= G, a ? `${a}°/${G}°` : ''], ['Lado 2', b >= G, b ? `${b}°/${G}°` : ''], ['Arriba', !!(live.top && live.top.pitch > 0.5), '']];
+      const pA = (live.PAn || 0) >= 3, pB = (live.PBn || 0) >= 3;
+      const T = [['Frente', !!live.front, ''], ['Lado 1', a >= G && pA, a ? (a >= G ? 'perfil…' : `${a}°/${G}°`) : ''], ['Lado 2', b >= G && pB, b ? (b >= G ? 'perfil…' : `${b}°/${G}°`) : ''], ['Arriba', !!(live.top && live.top.pitch > 0.5), '']];
       let cur = T.findIndex((t) => !t[1]); if (cur === 1 && b > a && a < G && b >= G) cur = 1;
       // sonido: frase al cambiar de paso, campanita al completar, pitidos que suben con el giro
       const step = T.findIndex((t) => !t[1]), prev = live.step;
@@ -980,7 +1054,7 @@ async function startLive() {
       const lost = !live.cur || performance.now() - live.cur.t > 1500;
       if (lost) say('No veo tu cara', 4000);
       else if (step === 0) say('Mira de frente a la cámara');
-      else if (step === 1 || step === 2) say(a >= G || b >= G ? 'Un lado listo. Ahora gira hacia el otro lado' : 'Bien. Ahora gira la cabeza despacio hacia un lado');
+      else if (step === 1 || step === 2) say((a >= G && !pA) || (b >= G && !pB) ? 'Sigue girando hasta quedar de perfil' : a >= G || b >= G ? 'Un lado listo. Ahora gira hacia el otro lado, hasta quedar de perfil' : 'Bien. Ahora gira la cabeza despacio hacia un lado');
       else if (step === 3) say(live.sidesAt && performance.now() - live.sidesAt < 2000 ? 'Lados listos. Vuelve al frente' : 'Ahora inclina la cabeza hacia abajo y quédate ahí');
       if (!lost && (step === 1 || step === 2) && performance.now() - audio.beepAt > 350) {
         const y = Math.abs(live.cur.yaw); if (y > 0.15) { audio.beepAt = performance.now(); beep(400 + 800 * Math.min(1, y / GOAL), 0.06, 0.12); }
@@ -992,12 +1066,26 @@ async function startLive() {
       if (!live) return;
       ctx.drawImage(v, 0, 0, W, H);
       const r = lm.detect(c);
-      if (r.faceLandmarks && r.faceLandmarks.length) {
+      // perfil (90°): el detector deja de ver la cara; seguimos guardando cuadros hacia el lado al que ibas girando
+      const seen = r.faceLandmarks && r.faceLandmarks.length, nowT = performance.now();
+      if (live.front && (!live.profT || nowT - live.profT > 120)) {
+        const ly = live.cur ? live.cur.yaw : 0, lost = !seen && live.cur && nowT - live.cur.t < 5000 && Math.abs(ly) > 0.6;
+        let yw = null; if (seen) { const mm = r.facialTransformationMatrixes && r.facialTransformationMatrixes[0]; yw = mm ? Math.atan2(mm.data[8], mm.data[10]) : 0; }
+        if (lost || (yw !== null && Math.abs(yw) > 0.95)) {
+          const k = (lost ? ly : yw) < 0 ? 'PA' : 'PB', buf = live[k] || (live[k] = []);
+          buf.push({ img: ctx.getImageData(0, 0, W, H), lost }); if (buf.length > 8) buf.shift(); live.profT = nowT;
+          if (lost) live[k + 'n'] = (live[k + 'n'] || 0) + 1;
+        }
+      }
+      if (seen) {
         const m = r.facialTransformationMatrixes && r.facialTransformationMatrixes[0] ? r.facialTransformationMatrixes[0].data : null;
         const L = r.faceLandmarks[0], yaw = m ? Math.atan2(m[8], m[10]) : 0, pitch = m ? Math.atan2(Math.abs(m[9]), m[10]) : 0;
         const fr = () => ({ yaw, pitch, L, img: ctx.getImageData(0, 0, W, H) });
         live.cur = { yaw, pitch, t: performance.now() };
-        const sidesDone = live.A && live.B && -live.A.yaw > GOAL && live.B.yaw > GOAL;
+        const goals = live.A && live.B && -live.A.yaw > GOAL && live.B.yaw > GOAL;
+        if (goals && !live.goalsAt) live.goalsAt = performance.now();
+        const profOK = (k) => (live[k + 'n'] || 0) >= 3;
+        const sidesDone = goals && ((profOK('PA') && profOK('PB')) || performance.now() - live.goalsAt > 10000);
         if (sidesDone) { // paso 4: desde arriba (cabeza inclinada hacia abajo, de frente)
           const now = performance.now(); if (!live.sidesAt) { live.sidesAt = now; live.downN = 0; }
           if (now - live.sidesAt < 2000) { vmsg('✓ Frente y lados. Vuelve a mirar de frente… (sigue grabando)'); tasks(); setTimeout(tick, 60); return; }
@@ -1006,7 +1094,7 @@ async function startLive() {
           if (down && live.downN >= 4 && pitch > (live.top ? live.top.pitch : 0.42)) live.top = fr();
           const p = Math.round(pitch * 180 / Math.PI);
           const late = now - live.sidesAt > 14000; // si no logra el paso de arriba en 12 s, termina igual con lo que tiene
-          if ((live.top && live.top.pitch > 0.5 && live.downN >= 5) || late) { const got = live; stopLive(late && !got.top ? 'Listo (sin la vista desde arriba).' : ''); useFrames(got.front, got.A, got.B, W, H, lm, got.top); return; }
+          if ((live.top && live.top.pitch > 0.5 && live.downN >= 5) || late) { const got = live; stopLive(late && !got.top ? 'Listo (sin la vista desde arriba).' : ''); useFrames(got.front, got.A, got.B, W, H, lm, got.top, got); return; }
           vmsg(`Último paso, sigue grabando: inclina la cabeza hacia abajo despacio (o sube el teléfono sobre tu frente), mirando de frente y quédate ahí… ${down ? p : 0}° de 29° · termina solo en ${Math.max(0, Math.ceil((14000 - (now - live.sidesAt)) / 1000))} s`);
           tasks(); setTimeout(tick, 60); return;
         }
@@ -1024,10 +1112,10 @@ async function startLive() {
         const a = live.A ? deg(live.A.yaw) : 0, b = live.B ? deg(live.B.yaw) : 0, G = deg(GOAL);
         if (!live.front) vmsg('Mira de frente a la cámara…');
         else if (!earIn && Math.abs(yaw) > 0.4) vmsg('Tu oreja queda fuera de la imagen: aleja un poco el teléfono o centra tu cabeza.');
-        else if (a < G && b < G) vmsg(`✓ Frente. Ahora gira despacio la cabeza (o mueve el brazo) hacia un lado, hasta que se vea tu oreja… ${Math.max(a, b)}° de ${G}°`);
+        else if (a >= G && b >= G) vmsg(`Sigue girando hasta quedar de perfil a cada lado (90°): que se vea tu nuca. ${profOK('PA') ? '✓' : '○'} perfil 1 · ${profOK('PB') ? '✓' : '○'} perfil 2`);
+        else if (a < G && b < G) vmsg(`✓ Frente. Ahora gira despacio la cabeza (o mueve el brazo) hacia un lado, hasta quedar de perfil… ${Math.max(a, b)}° de ${G}°`);
         else if (a < G || b < G) vmsg(`✓ Un lado (${Math.max(a, b)}°). Ahora hacia el otro lado… ${Math.min(a, b)}° de ${G}°`);
-        if (live.front && live.A && live.B && -live.A.yaw > GOAL && live.B.yaw > GOAL) vmsg('✓ Frente y lados. Último: inclina la cabeza hacia abajo, mirando de frente…');
-      } else if (live.sidesAt && performance.now() - live.sidesAt > 14000) { const got = live; stopLive(got.top ? '' : 'Listo (sin la vista desde arriba).'); useFrames(got.front, got.A, got.B, W, H, lm, got.top); return; }
+      } else if (live.sidesAt && performance.now() - live.sidesAt > 14000) { const got = live; stopLive(got.top ? '' : 'Listo (sin la vista desde arriba).'); useFrames(got.front, got.A, got.B, W, H, lm, got.top, got); return; }
       else if (++live.seen % 10 === 0) vmsg(live.sidesAt ? 'No veo tu cara: no inclines tanto, sigue mirando hacia la cámara.' : 'No veo tu cara: acércate y busca más luz.');
       if (live) tasks();
       setTimeout(tick, 60);
